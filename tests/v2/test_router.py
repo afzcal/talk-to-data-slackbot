@@ -47,20 +47,16 @@ def test_an_answer_carries_the_settled_terms():
         action="answer",
         question="What was the monthly churn rate for paid plans in May 2026?",
         metric="churn_rate",
-        definition="Paid subscriptions ending in the month over paid subscriptions active in it.",
+        label="monthly churn rate for paid plans",
+        definition=router.METRICS["churn_rate"].definition,
         period="May 2026",
         filters=("paid plans",),
         unit="percent",
         shape="number",
     )
-    assert decision.state() == ThreadState(
-        metric="churn_rate",
-        definition="Paid subscriptions ending in the month over paid subscriptions active in it.",
-        period="May 2026",
-        filters=("paid plans",),
-        unit="percent",
-        shape="number",
-    )
+    state = decision.state()
+    assert (state.metric, state.definition, state.period) == ("churn_rate", router.METRICS["churn_rate"].definition, "May 2026")
+    assert (state.filters, state.unit, state.shape) == (("paid plans",), "percent", "number")
 
 
 def test_a_chart_answer_keeps_its_title_and_axis_label():
@@ -100,7 +96,11 @@ def test_the_prompt_gets_the_thread_state_and_the_message_as_data():
     route("And in May?", APRIL, complete=llm)
     system, user = llm.messages
     assert system["role"] == "system" and "August 2026" in system["content"]
-    assert json.loads(user["content"]) == {"thread_state": APRIL.to_prompt(), "message": "And in May?"}
+    assert json.loads(user["content"]) == {
+        "thread_state": APRIL.to_prompt(),
+        "pending_question": None,
+        "message": "And in May?",
+    }
 
 
 def test_without_thread_state_the_prompt_says_so():
@@ -109,19 +109,96 @@ def test_without_thread_state_the_prompt_says_so():
     assert json.loads(llm.messages[1]["content"])["thread_state"] is None
 
 
+@pytest.mark.parametrize("llm", [FakeLLM("not json"), FakeLLM(exc=TimeoutError("slow")), FakeLLM(["a", "list"])])
+def test_a_broken_router_falls_back_to_answering_the_question_as_asked(llm, caplog):
+    decision = route("Which device type do most users sign up on?", complete=llm)
+    assert decision == Decision(action="answer", question="Which device type do most users sign up on?")
+    assert "Router failed" in caplog.text
+
+
+def test_a_broken_router_keeps_what_the_thread_settled_for_a_follow_up():
+    decision = route("And in May?", APRIL, complete=FakeLLM(exc=TimeoutError("slow")))
+    assert (decision.action, decision.question, decision.metric) == ("answer", "And in May?", "churn_rate")
+    assert (decision.definition, decision.filters, decision.unit) == (APRIL.definition, ("paid plans",), "percent")
+    assert decision.period == ""
+
+
 @pytest.mark.parametrize(
-    "llm",
-    [FakeLLM("not json"), FakeLLM(exc=TimeoutError("slow")), FakeLLM({"action": "maybe"}), FakeLLM(["a", "list"])],
+    "reply",
+    [
+        'Here is the routing:\n```json\n{"action": "answer", "metric": "revenue", "unit": "usd"}\n```',
+        '{"action": " Answer ", "metric": "revenue", "unit": "usd"}',
+        '{"action": "respond", "metric": "revenue", "unit": "usd"}',
+        '{"metric": "revenue", "unit": "usd"}',
+    ],
 )
-def test_a_broken_router_falls_back_to_answering_the_question_as_asked(llm):
-    decision = route("How many users signed up in 2024?", complete=llm)
-    assert decision == Decision(action="answer", question="How many users signed up in 2024?")
+def test_loose_replies_still_parse(reply):
+    decision = route("What was revenue in March 2026?", complete=FakeLLM(reply))
+    assert (decision.action, decision.metric, decision.unit, decision.label) == ("answer", "revenue", "usd", "revenue")
 
 
-def test_unknown_units_and_shapes_are_cleaned():
-    llm = FakeLLM({"action": "answer", "question": "q", "unit": "dollars", "shape": "pie", "filters": "paid"})
+@pytest.mark.parametrize(
+    "data, action",
+    [
+        ({"action": "clarify", "reply": "Which metric?"}, "ask"),
+        ({"action": "Ask", "reply": "Which metric?"}, "ask"),
+        ({"action": "decline", "reply": "I can't share that."}, "refuse"),
+        ({"action": "maybe", "reply": "Which metric?"}, "ask"),
+    ],
+)
+def test_action_names_are_read_loosely(data, action):
+    decision = route("How are we doing?", complete=FakeLLM(data))
+    assert (decision.action, decision.text) == (action, data["reply"])
+
+
+def test_unknown_units_and_shapes_are_cleaned_and_filters_given_as_text_are_split():
+    llm = FakeLLM({"action": "answer", "question": "q", "unit": "dollars", "shape": "pie", "filters": "paid plans; EU"})
     decision = route("q", complete=llm)
-    assert (decision.unit, decision.shape, decision.filters) == ("other", "number", ())
+    assert (decision.unit, decision.shape, decision.filters) == ("other", "number", ("paid plans", "EU"))
+
+
+def test_the_period_comes_in_words_with_its_bounds():
+    llm = FakeLLM(
+        {"action": "answer", "metric": "revenue", "period": "April 2026", "period_start": "2026-04-01", "period_end": "2026-05-01"}
+    )
+    decision = route("What was revenue in April 2026?", complete=llm)
+    assert (decision.period, decision.period_start, decision.period_end) == ("April 2026", "2026-04-01", "2026-05-01")
+    loose = route("q", complete=FakeLLM({"action": "answer", "period": "2024", "period_start": "January 2024", "period_end": 2025}))
+    assert (loose.period_start, loose.period_end) == ("", "")
+
+
+def test_a_question_matching_a_verified_one_carries_its_id():
+    decision = route("How many signups in 2024?", complete=FakeLLM({"action": "answer", "verified_id": "signups_2024"}))
+    assert decision.verified_id == "signups_2024"
+    assert route("q", complete=FakeLLM({"action": "answer", "verified_id": "made_up"})).verified_id == ""
+    assert "- signups_2024: How many users signed up in 2024?" in router.SYSTEM_PROMPT
+
+
+def test_the_bots_pending_clarifying_question_goes_into_the_prompt():
+    llm = FakeLLM({"action": "answer", "metric": "revenue"})
+    route("revenue, last three months", None, complete=llm, pending="Do you mean revenue or churn rate?")
+    assert json.loads(llm.messages[1]["content"])["pending_question"] == "Do you mean revenue or churn rate?"
+    assert "pending_question" in router.SYSTEM_PROMPT
+
+
+def test_a_request_to_show_the_last_answer_differently_is_a_reformat():
+    decision = route("can you make that easier to read", APRIL, complete=FakeLLM({"action": "reformat", "layout": "list"}))
+    assert (decision.action, decision.layout) == ("reformat", "list")
+    assert route("prettier please", APRIL, complete=FakeLLM({"action": "reformat", "layout": "fancy"})).layout == "any"
+
+
+def test_the_router_reports_its_tokens():
+    decision = route("q", complete=lambda messages: ('{"action": "answer"}', 812))
+    assert decision.tokens == 812
+    assert route("q", complete=FakeLLM({"action": "answer"})).tokens == 0
+
+
+def test_definitions_are_in_plain_words_without_column_names():
+    for name, metric in router.METRICS.items():
+        assert metric.label and metric.definition.endswith("."), name
+        assert not any(word in metric.definition for word in ("_", "amount", "end date", "start date")), name
+    for metric in ("revenue", "signups", "churn_rate", "average_session_length", "trials_started", "user_share"):
+        assert metric in router.METRICS
 
 
 def test_an_answer_without_a_question_keeps_the_original():
@@ -137,12 +214,12 @@ def test_the_default_llm_call_asks_for_json_at_temperature_zero(monkeypatch):
     def fake_completion(**kwargs):
         calls.append(kwargs)
         message = SimpleNamespace(content='{"action": "ask", "reply": "Which metric?"}')
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=SimpleNamespace(total_tokens=900))
 
     monkeypatch.setattr(litellm, "completion", fake_completion)
     monkeypatch.setenv("LLM_MODEL", "gpt-test")
     decision = route("How are we doing?")
-    assert decision.text == "Which metric?"
+    assert (decision.text, decision.tokens) == ("Which metric?", 900)
     assert calls[0]["model"] == "gpt-test"
     assert calls[0]["response_format"] == {"type": "json_object"}
     assert calls[0]["temperature"] == 0
@@ -169,15 +246,21 @@ def test_a_failed_warm_up_call_is_only_logged(monkeypatch, caplog):
     assert "ConnectionError" in caplog.text
 
 
-def test_a_listed_metric_takes_its_definition_from_the_list():
-    decision = route("What was churn in April 2026?", complete=FakeLLM({"action": "answer", "metric": "churn_rate"}))
-    assert decision.definition == router.DEFINITIONS["churn_rate"]
-    assert router.DEFINITIONS["churn_rate"] in router.SYSTEM_PROMPT
+def test_a_listed_metric_takes_its_label_and_definition_from_the_list():
+    llm = FakeLLM({"action": "answer", "metric": "churn_rate", "label": "churn", "definition": "Something else."})
+    decision = route("What was churn in April 2026?", complete=llm)
+    assert decision.definition == router.METRICS["churn_rate"].definition
+    assert decision.label == "monthly churn rate for paid plans"
+    assert router.METRICS["churn_rate"].definition in router.SYSTEM_PROMPT
 
 
-def test_the_routers_own_definition_wins_for_an_unlisted_metric():
-    llm = FakeLLM({"action": "answer", "metric": "avg_session_minutes", "definition": "Mean duration_minutes."})
-    assert route("q", complete=llm).definition == "Mean duration_minutes."
+def test_the_routers_own_label_and_definition_are_used_for_an_unlisted_metric():
+    llm = FakeLLM(
+        {"action": "answer", "metric": "listen_share", "label": "share of sessions spent listening", "definition": "Listening sessions over all sessions."}
+    )
+    decision = route("q", complete=llm)
+    assert (decision.label, decision.definition) == ("share of sessions spent listening", "Listening sessions over all sessions.")
+    assert route("q", complete=FakeLLM({"action": "answer", "metric": "listen_share"})).label == "listen share"
 
 
 def test_the_router_call_is_capped_in_length(monkeypatch):

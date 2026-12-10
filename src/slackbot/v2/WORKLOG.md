@@ -6,17 +6,11 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - Real answer() calls used this round: 0 of 12. The verified-question check ran its SQL directly, which doesn't count.
 - Last commit: see `git log`; this file is committed with each step.
 - Uncommitted changes: none expected. `.scratch/` (outside git) holds probes only; the engine test draft is now `tests/v2/test_engine.py`.
-- In progress: step 3, the router.
+- In progress: step 4, thread memory.
 - Next steps, in order:
   1. **Engine API. Done.** `EngineRequest` has `verified_id`, `feedback`, `period_start`, and `period_end`; `EngineResult` has `source`, `retries`, `tokens`, and `prompt`. `engine.run_here()` runs a verified id's SQL directly (`pandasai_agent.run_sql`) and everything else through PandasAI with `MAX_RETRIES = 0`. Errors come back as one scrubbed line (`short_error`, `_scrub`), Postgres NUMERIC values as floats, and `to_dict` / `from_dict` (plus the request pair) carry results between processes. `engine.run_question()` still calls `run_here()` in-process until step 2.
   2. **Engine in its own process. Done.** `analysis_engine/process.py` (`EngineProcess`: one child, one lock, a 45-second reply timeout, restart after a death or a hang, stopped at exit) and `analysis_engine/server.py` (the child loop; drops Slack variables, keeps stdout for the protocol). `engine.run_question()` and `engine.warm_up()` call the child; the child calls `engine.run_here()` and `engine.warm_up_here()`. Smoke-tested for real with verified SQL only (`.scratch/smoke_engine_process.py`): warm-up 4.2 s, about 0.1 s per verified query.
-  3. **Router** (`orchestration/router.py`):
-     - Parse robustly: take the first `{…}` from the reply, lowercase the action, and coerce filters given as a string. A ValueError on an unknown action caused a bare-number fallback in the owner's test.
-     - Rewrite the definitions in `DEFINITIONS` in plain words, with no column names.
-     - Return the period in words, plus `period_start` and `period_end` (ISO dates, end exclusive) for the period check.
-     - Add `verified_id` when the question matches a verified question exactly (list the ids and questions in the prompt).
-     - Put the bot's pending clarifying question in the prompt next to `thread_state`.
-     - Return token counts.
+  3. **Router. Done.** `orchestration/router.py`: loose parsing (`_parse`, `_action`, `_filters`: no more ValueError), `METRICS` with plain labels and definitions (12 listed), the period in words with `period_start` / `period_end`, `verified_id` (the prompt lists the 19 ids), `pending` (the bot's own clarifying question), tokens, and a fourth action, `reformat` with a `layout` (table, list, chart, or any) for requests the rules in step 5 miss. A failed router falls back to the question as asked plus the thread's metric, definition, and filters. The engine now always asks PandasAI for a dataframe with named columns, and for "which" questions one row per candidate, so an answer can name what was asked even without the router's terms.
   4. **Thread memory** (`orchestration/thread_state.py`): the last result per thread in memory (`EngineResult`, `Decision`, opening sentence), for reformat and `sql` replies. Add `sql` to `ThreadState` and its metadata, capped at about 2,500 characters. Keep pending asks and the set of threads the bot has replied in (a bounded LRU).
   5. **Rules** (`intake/rules.py`): detect a bare "sql" or "show me the sql/query" (reply with the last SQL), and reformat requests ("reformat that", "more readable", "as a table", "as a list", "as a chart"). Neither calls the router or engine.
   6. **Response:**
@@ -33,7 +27,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
   9. **Wrap-up:** up to 12 real `answer()` calls on practice questions; the before and after replies (round 2's are below); `BUILD_NOTES.md` round 3; report.
 
 ## Round 3 checklist
-- 1, design: verified questions (15 or more, each checked against the database). **Done**: `bbd7d1b` (19 pairs, 19 of 19 match, offline rule and safety tests) and `a53e98b`. They're wired into the engine (direct path and prompt examples). The router doesn't set `verified_id` yet (step 3).
+- 1, design: verified questions (15 or more, each checked against the database). **Done**: `bbd7d1b` (19 pairs, 19 of 19 match, offline rule and safety tests) and `a53e98b`. They're wired into the engine (direct path and prompt examples). The router sets `verified_id`; `bot.answer` passes it on in step 7.
 - 1, design: out-of-scope list in the engine. **Done**: the topics and reasons go into every PandasAI prompt (`engine.build_prompt`).
 - 1, design: analysis engine in its own process, with no Slack tokens. **Done** (`process.py`, `server.py`; `tests/v2/test_process.py` checks the child's environment has no Slack variable).
 - 1, design: output checks. Not started.
@@ -44,7 +38,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - 3, charts (zero axis for amounts, numbers in the same message, through the last complete month with the days-of-data note). Not started.
 - 4, reshaping the last answer without re-running. Not started.
 - 5, thread follow-ups without a mention. Not started.
-- Fix: router ValueError and a fallback that names what was asked. Not started.
+- Fix: router ValueError and a fallback that names what was asked. **Parsing done** (step 3); the reply side (a sentence from the named columns) comes with step 6.
 - Fix: log why each retry happens. **Half done**: PandasAI's own regenerations are recorded and logged (`retry_reasons`); the bot's retry with feedback comes with step 7.
 - Fix: code-style captions ("churn_rate · April 2026 · paid plans"). Not started (part of item 2).
 - Fix: chart value axis starting near the data instead of zero. Not started (part of item 3).

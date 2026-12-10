@@ -92,7 +92,7 @@
     - {revenue_usd: 91632}
 - id: india_share
   question: What share of our users are in India?
-  metric: user_share_india
+  metric: user_share
   period: all users through 24 September 2026
   sql: >-
     SELECT CAST(COUNT(*) FILTER (WHERE country = 'India') AS NUMERIC) / COUNT(*) AS share_of_users,

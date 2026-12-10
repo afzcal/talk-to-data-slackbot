@@ -39,10 +39,12 @@ last day: the date columns are timestamps.
 Keep the Python short (run the query, then set result) and reply with the code only."""
 
 RESULT_RULES = {
-    "number": 'Set result to {"type": "number", "value": ...} with the raw value as a Python int or float, '
-    "unrounded (a rate or share as a ratio between 0 and 1).",
+    "number": 'Set result to {"type": "dataframe", "value": ...} with the query\'s rows as they are: raw values, '
+    "unrounded, in clearly named columns (e.g. revenue_usd, signups, churn_rate). For a rate or share, also return "
+    "the two counts behind it. When the question asks which, who, or what comes first, return one row per "
+    "candidate, its name first and its value next, largest first.",
     "table": 'Set result to {"type": "dataframe", "value": ...}: one row per group, the group column first, '
-    "then the raw values, unrounded.",
+    "then the raw values, unrounded, in clearly named columns.",
     "chart": "Don't draw anything. "
     'Set result to {"type": "dataframe", "value": ...} with the data to plot: the x values in the first column '
     "(for months, the first day of each month), then one column of raw values, unrounded.",
@@ -157,9 +159,9 @@ def build_prompt(request: EngineRequest) -> str:
     return "\n".join(lines) + f"\n\n{SQL_RULES}\n{result_rule}"
 
 
-def output_type(request: EngineRequest) -> str | None:
-    """Ask PandasAI for a dataframe when the reply is a table or a chart."""
-    return "dataframe" if request.shape in ("table", "chart") else None
+def output_type(request: EngineRequest) -> str:
+    """Ask PandasAI for a dataframe whatever the shape: named columns say what each value is."""
+    return "dataframe"
 
 
 def _plain_frame(frame: pd.DataFrame) -> pd.DataFrame:

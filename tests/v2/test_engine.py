@@ -249,10 +249,11 @@ def test_the_prompt_skips_missing_terms():
     assert "Definition:" not in prompt and "Period:" not in prompt
 
 
-def test_tables_and_charts_ask_for_a_dataframe_and_charts_for_no_drawing():
-    assert engine.output_type(EngineRequest("q", shape="number")) is None
-    assert engine.output_type(EngineRequest("q", shape="table")) == "dataframe"
-    assert engine.output_type(EngineRequest("q", shape="chart")) == "dataframe"
+def test_every_shape_asks_for_named_columns_and_charts_for_no_drawing():
+    for shape in ("number", "table", "chart"):
+        assert engine.output_type(EngineRequest("q", shape=shape)) == "dataframe"
+    prompt = build_prompt(EngineRequest("Which device type do most users sign up on?"))
+    assert "clearly named columns" in prompt and "its name first" in prompt
     assert "Don't draw" in build_prompt(EngineRequest("q", shape="chart"))
 
 
@@ -322,7 +323,7 @@ def test_run_here_sends_the_full_prompt_and_returns_the_answer_sql_and_usage(mon
     agent = FakeAgent(response=NumberResponse(0.0402, "code"), sql=["SELECT 0.0402"], retry_reasons=["ValueError: x"])
     monkeypatch.setattr(pandasai_agent, "make_agent", lambda: agent)
     result = engine.run_here(CHURN)
-    assert agent.calls == [(build_prompt(CHURN), None)]
+    assert agent.calls == [(build_prompt(CHURN), "dataframe")]
     assert (result.kind, result.value, result.sql, result.source) == ("number", 0.0402, "SELECT 0.0402", "AI-written SQL")
     assert (result.tokens, result.prompt, result.retries) == (321, "the prompt PandasAI sent", ("ValueError: x",))
 
