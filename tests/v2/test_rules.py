@@ -1,7 +1,7 @@
 import pytest
 
 from slackbot.v2.analysis_engine.out_of_scope import load_out_of_scope
-from slackbot.v2.intake.rules import check
+from slackbot.v2.intake.rules import check, thread_request
 
 
 @pytest.mark.parametrize("text", ["hello", "Hi!", "hey there", "Good morning", "help", "What can you do?"])
@@ -115,3 +115,58 @@ def test_the_out_of_scope_list_covers_the_three_design_topics():
     topics = load_out_of_scope()
     assert [t.topic for t in topics] == ["refunds", "ad spend", "plan changes"]
     assert all(t.reason and t.nearest and t.patterns for t in topics)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["sql", "SQL?", "`sql`", "show me the sql", "What's the query?", "what sql did you run", "Can I see the query behind that?", "show the SQL please"],
+)
+def test_asking_for_the_sql_is_a_thread_request(text):
+    assert thread_request(text) == ("sql", None)
+    assert check(text) is None
+
+
+@pytest.mark.parametrize(
+    "text, layout",
+    [
+        ("can you reformat that", "any"),
+        ("format it to be more human readable", "any"),
+        ("Make it more readable", "any"),
+        ("make that easier to read please", "any"),
+        ("reformat", "any"),
+        ("Show it as a table", "table"),
+        ("as a table", "table"),
+        ("table please", "table"),
+        ("can you put that in a table?", "table"),
+        ("change it to a table", "table"),
+        ("as a list", "list"),
+        ("bullet points please", "list"),
+        ("plot it", "chart"),
+        ("Can you chart that?", "chart"),
+        ("show that as a bar chart", "chart"),
+    ],
+)
+def test_asking_to_show_the_last_answer_differently_is_a_thread_request(text, layout):
+    assert thread_request(text) == ("reformat", layout)
+    assert check(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Plot monthly revenue for 2025.",
+        "Show revenue by plan as a table",
+        "What does the query count?",
+        "How many SQL errors happened?",
+        "nice",
+        "that's clear, thanks",
+        "Which table has the payments?",
+        "Give me the user IDs as a table",
+        "And in May?",
+        "How many users signed up in 2024?",
+        "make a chart of signups by country",
+        "",
+    ],
+)
+def test_questions_are_not_thread_requests(text):
+    assert thread_request(text) is None

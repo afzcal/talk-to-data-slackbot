@@ -4,6 +4,10 @@ Greetings and thanks get a short reply. Requests to change data, requests
 for personal data, and topics on the out-of-scope list are refused with
 the nearest question the bot can answer. The patterns aim at clear cases;
 the router and the read-only database login catch what slips past.
+
+``thread_request`` spots the two requests about the bot's last answer in
+a thread, to see its SQL or to show it differently, which the bot serves
+from memory without the router or the engine.
 """
 
 import re
@@ -105,6 +109,62 @@ THANKS_WORDS = {"thanks", "thank", "you", "thx", "ty", "cheers", "much", "so", "
 THANKS_KEYS = {"thanks", "thank", "thx", "ty", "cheers"}
 
 
+def _words(text: str) -> set[str]:
+    return set(text.split())
+
+
+# Requests about the last answer in the thread: every word must be one of these, so a real question never matches.
+FILLER = _words(
+    "can could would will you u please pls kindly just now ok okay hey so and also me i i'd we want wanted need like "
+    "to get see have give show display the a an in into as be is are was for of with on more much bit little too "
+    "again instead rather then thanks thank same last previous above answer result results response reply output "
+    "data numbers it that this those these them one way up r2v2"
+)
+SQL_WORDS = {"sql", "query"}
+SQL_EXTRA = _words("what what's whats which did do run ran use used behind wrote write generated")
+LAYOUT_WORDS = {
+    "table": {"table", "tabular", "grid"},
+    "list": {"list", "bullets", "bullet", "bulleted", "points"},
+    "chart": {"chart", "plot", "graph", "visualize", "visualise", "charted", "plotted", "graphed"},
+    "any": _words(
+        "reformat reformatted format formatted formatting readable readability legible layout cleaner clearer nicer "
+        "prettier tidier neater easier simpler friendlier"
+    ),
+}
+REFORMAT_EXTRA = _words(
+    "make put turn convert present render change switch redo rewrite lay out look looks different differently better "
+    "human humans read clean clear nice pretty tidy neat easy simple friendly bar line"
+)
+MAX_REQUEST_WORDS = 14
+
+
+def thread_request(question: str) -> tuple[str, str | None] | None:
+    """Spot a request about the bot's last answer in the thread, which needs no new data.
+
+    Parameters
+    ----------
+    question : str
+        The question with mentions stripped.
+
+    Returns
+    -------
+    tuple or None
+        ("sql", None) for a request to see the query; ("reformat", layout)
+        for a request to show the answer differently, with layout table,
+        list, chart, or any; None for everything else.
+    """
+    words = re.findall(r"[a-z0-9']+", question.lower())
+    if not words or len(words) > MAX_REQUEST_WORDS:
+        return None
+    content = set(words) - FILLER
+    if content & SQL_WORDS and content <= SQL_WORDS | SQL_EXTRA:
+        return ("sql", None)
+    for layout, triggers in LAYOUT_WORDS.items():
+        if content & triggers and content <= triggers | LAYOUT_WORDS["any"] | REFORMAT_EXTRA:
+            return ("reformat", layout)
+    return None
+
+
 @dataclass(frozen=True)
 class RuleResult:
     """A message the rules settled without an LLM.
@@ -151,6 +211,8 @@ def check(question: str) -> RuleResult | None:
         return RuleResult("ask", "greeting", GREETING_TEXT)
     if _is_small_talk(words, THANKS_WORDS, THANKS_KEYS):
         return RuleResult("ask", "thanks", THANKS_TEXT)
+    if thread_request(text) is not None:
+        return None
     if any(p.search(text) for p in CHANGE_DATA):
         return RuleResult("refuse", "change_data", CHANGE_DATA_TEXT)
     if any(p.search(text) for p in PERSONAL_DATA):
