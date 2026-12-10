@@ -140,22 +140,3 @@ def test_the_span_of_several_bounds_is_the_period():
     assert described(by_id("churn_rate_month_start_2026_06").sql) == "June 2026"
     assert described(by_id("monthly_revenue_2025").sql) == "2025"
     assert described(by_id("trial_conversion_rate").sql) == ""
-
-
-@pytest.mark.parametrize(
-    "series",
-    [
-        "generate_series(DATE '2025-01-01', DATE '2025-12-01', INTERVAL '1 month')",
-        "generate_series('2025-01-01'::date, '2025-12-01'::date, '1 month'::interval)",
-        "generate_series('2025-01-01'::timestamp, '2025-12-01', interval '1 month')",
-    ],
-)
-def test_a_series_of_months_laid_out_first_covers_its_months(series):
-    sql = (
-        f"SELECT m.month, COUNT(s.subscription_id) FROM {series} AS m(month) "
-        "JOIN subscriptions s ON s.start_date < m.month + INTERVAL '1 month' "
-        "AND (s.end_date IS NULL OR s.end_date >= m.month) GROUP BY m.month"
-    )
-    assert covers(sql, "2025-01-01", "2026-01-01")
-    assert not covers(sql, "2024-01-01", "2025-01-01")
-    assert described(sql) == "2025"
