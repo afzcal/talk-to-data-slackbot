@@ -147,8 +147,10 @@ def test_assumed_period_is_dropped_when_the_message_names_it(llm, message, assum
 def test_setup_quiets_litellm_info_logs(monkeypatch):
     import logging
 
-    monkeypatch.setattr(router, "_ready", False)
-    monkeypatch.setattr(router, "load_dotenv", lambda: None)
+    from slackbot.v1 import llm
+
+    monkeypatch.setattr(llm, "_ready", False)
+    monkeypatch.setattr(llm, "load_dotenv", lambda: None)
     monkeypatch.setattr(logging.getLogger("LiteLLM"), "level", logging.NOTSET)
-    router._setup()
+    llm._setup()
     assert logging.getLogger("LiteLLM").level == logging.WARNING

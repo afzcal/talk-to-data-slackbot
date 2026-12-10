@@ -26,6 +26,7 @@ from pandasai.core.response import (
 )
 
 from slackbot import pandasai_postgres
+from slackbot.v1 import llm
 from slackbot.v1.analysis_engine.database import Database
 from slackbot.v1.analysis_engine.semantic_layer import (
     REPO_ROOT,
@@ -36,7 +37,6 @@ from slackbot.v1.analysis_engine.semantic_layer import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gpt-4.1-mini"
 PANDASAI_LOGGER = "pandasai.helpers.logger"
 PANDASAI_LOG_PATH = REPO_ROOT / "pandasai.log"
 
@@ -147,7 +147,7 @@ _db: Database | None = None
 def _make_llm():
     from pandasai_litellm.litellm import LiteLLM
 
-    return LiteLLM(model=os.environ.get("LLM_MODEL", DEFAULT_MODEL), temperature=0)
+    return LiteLLM(model=llm.model(), temperature=0)
 
 
 def _route_pandasai_log() -> None:

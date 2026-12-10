@@ -9,15 +9,12 @@ answer keeps the same definition and filters.
 
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass, field
 from functools import cache
 from typing import Literal
 
-from dotenv import load_dotenv
-
-from slackbot.v1.analysis_engine.engine import DEFAULT_MODEL
+from slackbot.v1 import llm
 from slackbot.v1.analysis_engine.semantic_layer import TABLES, summary
 from slackbot.v1.orchestration.memory import Turn
 
@@ -122,17 +119,6 @@ class Decision:
     remember: bool = True
 
 
-_ready = False
-
-
-def _setup() -> None:
-    global _ready
-    if not _ready:
-        load_dotenv()
-        logging.getLogger("LiteLLM").setLevel(logging.WARNING)
-        _ready = True
-
-
 @cache
 def system_prompt() -> str:
     """The router's instructions, with one line per table from the semantic layer."""
@@ -140,32 +126,13 @@ def system_prompt() -> str:
 
 
 def _call_llm(messages: list[dict]) -> str:
-    from litellm import completion
-
-    _setup()
-    response = completion(
-        model=os.environ.get("LLM_MODEL", DEFAULT_MODEL),
-        messages=messages,
-        temperature=0,
-        max_tokens=300,
-        response_format={"type": "json_object"},
-        timeout=20,
-    )
-    return response.choices[0].message.content
+    return llm.complete_json(messages, max_tokens=300)
 
 
 def warm_up() -> None:
-    """Make one tiny LLM call: the first call in a process takes about 2 seconds longer."""
-    from litellm import completion
-
-    _setup()
+    """Build the prompt and make one tiny LLM call, so the first question doesn't pay for either."""
     system_prompt()
-    completion(
-        model=os.environ.get("LLM_MODEL", DEFAULT_MODEL),
-        messages=[{"role": "user", "content": "Reply with ok."}],
-        max_tokens=1,
-        timeout=20,
-    )
+    llm.warm_up()
 
 
 def _messages(question: str, previous: Turn | None) -> list[dict]:
