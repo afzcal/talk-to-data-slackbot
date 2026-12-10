@@ -3,7 +3,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 
 ## Now
 - Round: 3 of 3 (started 2026-12-10 10:15 ET)
-- Real answer() calls used this round: 5 of 12 (questions 8, 11, and 2, plus "can you reformat that" and "sql" in question 8's thread, which reach neither OpenAI nor the database but are counted anyway). Output: `.scratch/real_run_r3_batch1.txt`. A dry run of all 19 verified questions with no OpenAI call (`.scratch/dry_run.py`) doesn't count.
+- Real answer() calls used this round: 11 of 12. Batch 1: questions 8, 11, "can you reformat that" and "sql" in question 8's thread (neither reaches OpenAI or the database, counted anyway), and 2. Batch 2: 9, 5, 7, and 10. Batch 3: 5 again (after a fix) and 6. Outputs: `.scratch/real_run_r3_batch1.txt` to `batch3.txt`. One call is left, planned for question 2 with the final code. A dry run of all 19 verified questions with no OpenAI call (`.scratch/dry_run.py`) doesn't count.
 - Last commit: see `git log`; this file is committed with each step.
 - Uncommitted changes: none expected. `.scratch/` (outside git) holds probes only; the engine test draft is now `tests/v2/test_engine.py`.
 - In progress: step 9, real runs and the wrap-up.
@@ -22,8 +22,10 @@ Every builder session keeps this file current: update "Now" and the round checkl
   7. **`bot.answer`. Done.** Rules, then thread requests (`sql`, reformat) from memory, then router (with the pending clarifying question), then `_ask_engine()` (one retry with the error or the failed checks fed back, `verified_id` dropped, no retry after a limit), then present, sentence, compose, thread state, and last answer. Every reply goes through `_Stages.finish()`, which writes the console line and the question log.
   8. **Parser and `slack_app`. Done.** `parse_event` marks a channel thread reply without any mention as `unmentioned`, and drops channel `message` events that mention anyone (the bot's own mentions arrive as `app_mention`; DMs never do, per Slack's docs). `handle_event` answers an unmentioned reply only when `thread_state.REPLIED` says the bot replied in that thread; when it doesn't know, `_read_thread` asks `conversations.replies` once, remembers yes or no, and rebuilds the state. A chart goes out as one `files_upload_v2` with the reply text as `initial_comment`, and the working message is deleted. Posts carry `unfurl_links=False` and `unfurl_media=False` (`chat.update` has no such arguments). If Slack refuses an answer's metadata, it's sent again without.
   9. **Wrap-up (in progress):**
-     - Batch 1 of the real runs is done (5 calls). It led to four fixes: the router gives a rewritten follow-up the id of the verified question it reads exactly like (`verified.match`); `pretty_sql` leaves multi-line SQL alone; the sentence prompt no longer gets the definition (it was restating it); recorded SQL is trimmed.
-     - Next: batch 2 (questions 9, 5, 7, and 10), then up to 3 re-checks; then `BUILD_NOTES.md` round 3 (with the before and after replies; round 2's are below) and the report.
+     - Real runs: batches 1 to 3 done (11 calls). Fixes they led to, all committed: `verified.match` for rewritten follow-ups; `pretty_sql` leaves multi-line SQL alone; the sentence prompt doesn't get the definition; the rate check no longer reads counts as rates (question 5 had failed on it); a verified match supplies its own metric and period; router hints keep "which device has most users" on signups and groupings out of the filters.
+     - Found by probing, fixed: PandasAI and LiteLLM each load the whole `.env` when imported, which put 6 Slack variables back into the engine process. The engine drops them after its libraries load and before every request; the real child reports 0 after warm-up (`.scratch/probe_real_child_env.py`).
+     - A monthly chart that already stops at August 2026 gets the last-complete-month note too.
+     - Next: the last real call (question 2), then `BUILD_NOTES.md` round 3 (with the before and after replies; round 2's are below) and the report.
 
 ## Round 3 checklist
 - 1, design: verified questions (15 or more, each checked against the database). **Done**: `bbd7d1b` (19 pairs, 19 of 19 match, offline rule and safety tests) and `a53e98b`. They're wired into the engine (direct path and prompt examples). The router sets `verified_id`; `bot.answer` passes it on in step 7.
@@ -54,6 +56,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - **Pipe test output with `set -o pipefail`.** `pytest … | tail -1 && git commit` committed a failing state once (`bbd7d1b`, fixed in `a53e98b`).
 - **Ruff here enables BLE001, RUF100, RUF012, TRY004, and I001 (import order), but not E402.** Catch-all excepts carry `# noqa: BLE001 - <reason>`.
 - **The offline safety net** (`tests/v2/conftest.py`): an autouse fixture blocks `litellm.completion`, `pandasai_litellm.litellm.completion`, `env.load`, `env.load_engine_env`, and the real engine process (`process.ENGINE`). A test that needs one patches it again, or keeps its own reference, as `test_env.py` does.
+- **PandasAI and LiteLLM load the whole `.env` on import** (`pandasai/helpers/session.py`, `litellm/_process_defaults.py`), Slack tokens included, in any process that imports them: the engine child and the pytest process. The engine drops Slack variables again (`env.drop_slack_variables`); tests that count them start from the `no_slack` fixture.
 - **PandasAI quirks:**
   - `pai.config.set()` replaces the whole config, so set the LLM and `max_retries` in one call (`pandasai_agent.configure`).
   - Its first chat costs about 0.3 s of setup, which warm-up absorbs with an offline chat (`_prime`).

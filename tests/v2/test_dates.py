@@ -32,6 +32,12 @@ def test_the_partial_month_is_split_off_a_monthly_series_with_a_note():
     )
 
 
+def test_a_series_that_already_stops_at_the_last_complete_month_gets_the_note_too():
+    frame = pd.DataFrame({"month": pd.date_range("2026-01-01", periods=8, freq="MS"), "revenue_usd": range(8)})
+    complete, note = dates.split_partial_month(frame)
+    assert complete.equals(frame) and note == dates.PARTIAL_NOTE
+
+
 def test_complete_months_days_and_categories_are_left_alone():
     months = pd.DataFrame({"month": pd.date_range("2025-01-01", periods=12, freq="MS"), "revenue_usd": range(12)})
     days = pd.DataFrame({"day": pd.date_range("2026-09-01", periods=24, freq="D"), "signups": range(24)})

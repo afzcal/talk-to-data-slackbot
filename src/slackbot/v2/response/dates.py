@@ -63,8 +63,10 @@ def split_partial_month(frame: pd.DataFrame) -> tuple[pd.DataFrame, str]:
     -------
     tuple of (pandas.DataFrame, str)
         The frame through the last complete month, and the note that says
-        why the partial month isn't plotted. A frame that isn't a monthly
-        series, or has no partial month, comes back as it is with an empty note.
+        why the partial month isn't plotted. The note also goes with a
+        series that already stops at the last complete month. A frame that
+        isn't a monthly series, or ends earlier, comes back as it is with
+        an empty note.
     """
     if frame.shape[1] == 0:
         return frame, ""
@@ -73,5 +75,5 @@ def split_partial_month(frame: pd.DataFrame) -> tuple[pd.DataFrame, str]:
         return frame, ""
     complete = (found <= LAST_COMPLETE_MONTH).to_numpy()
     if complete.all():
-        return frame, ""
+        return frame, PARTIAL_NOTE if found.max() == LAST_COMPLETE_MONTH else ""
     return frame[complete].reset_index(drop=True), PARTIAL_NOTE
