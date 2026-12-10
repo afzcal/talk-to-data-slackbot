@@ -47,3 +47,15 @@ def load_engine_env() -> None:
 def engine_environment(environ: dict) -> dict:
     """Return a copy of ``environ`` without any Slack variable, for the engine process."""
     return {name: value for name, value in environ.items() if "SLACK" not in name.upper()}
+
+
+def drop_slack_variables() -> int:
+    """Remove every Slack variable from this process's environment, and return how many there were.
+
+    The engine process calls this: PandasAI and LiteLLM each load the whole
+    ``.env`` when they're imported, Slack tokens included.
+    """
+    names = [name for name in os.environ if "SLACK" in name.upper()]
+    for name in names:
+        del os.environ[name]
+    return len(names)

@@ -251,6 +251,8 @@ def _prime(llm: LLM) -> None:
 @functools.cache
 def _ready() -> tuple:
     env.load_engine_env()
+    # Importing PandasAI and LiteLLM above loaded the whole .env; nothing Slack may stay before generated code runs.
+    env.drop_slack_variables()
     pandasai_postgres.apply()
     _prime(CountingLiteLLM(model=env.llm_model(), timeout=LLM_TIMEOUT_SECONDS))
     database = Database(db_connection(os.environ))

@@ -298,6 +298,8 @@ def warm_up() -> None:
         reply = process.ENGINE.call({"op": "warm_up"}, process.WARM_UP_TIMEOUT)
         if not reply.get("ok"):
             logger.warning("Engine warm-up failed: %s", reply.get("error"))
+        elif reply.get("slack_variables"):
+            logger.warning("The engine process still held %s Slack variable(s) after warm-up", reply["slack_variables"])
     except Exception as exc:  # noqa: BLE001 - startup goes on
         logger.warning("Engine warm-up failed: %s", type(exc).__name__)
 

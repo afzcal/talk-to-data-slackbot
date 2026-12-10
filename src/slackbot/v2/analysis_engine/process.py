@@ -43,11 +43,20 @@ class EngineProcess:
         How to start the child; the engine server by default, a fake in tests.
     timeout : float
         Seconds to wait for each reply unless the call says otherwise.
+    cwd : path-like, optional
+        Where the child runs: the repo root by default, so PandasAI's log
+        and charts land there.
     """
 
-    def __init__(self, command: tuple[str, ...] | list[str] | None = None, timeout: float = RUN_TIMEOUT):
+    def __init__(
+        self,
+        command: tuple[str, ...] | list[str] | None = None,
+        timeout: float = RUN_TIMEOUT,
+        cwd: str | Path = REPO_ROOT,
+    ):
         self._command = list(command or COMMAND)
         self.timeout = timeout
+        self._cwd = cwd
         self._lock = threading.Lock()
         self._child: subprocess.Popen | None = None
         self._replies: queue.Queue = queue.Queue()
@@ -58,7 +67,7 @@ class EngineProcess:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             env=env.engine_environment(os.environ),
-            cwd=REPO_ROOT,
+            cwd=self._cwd,
             text=True,
             bufsize=1,
         )
