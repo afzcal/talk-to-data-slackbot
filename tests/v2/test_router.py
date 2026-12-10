@@ -211,6 +211,19 @@ def test_a_verified_match_takes_its_metric_from_the_verified_question():
     assert route("How many users signed up in 2024?", complete=stated).period == "2024"
 
 
+def test_a_verified_match_keeps_its_own_period_whatever_the_router_defaults_to():
+    # The reviewer's real call, 2026-12-10: the router gave this verified question, which covers every finished
+    # trial, its no-date default. The period check then failed the verified query, and August alone was answered.
+    august = {"period": "August 2026 (latest complete month)", "period_start": "2026-08-01", "period_end": "2026-09-01"}
+    llm = FakeLLM({"action": "answer", "metric": "trial_conversion_rate", "unit": "percent"} | august)
+    decision = route("What is the trial conversion rate?", complete=llm)
+    assert decision.verified_id == "trial_conversion_rate"
+    assert decision.period == by_id("trial_conversion_rate").period == "trials whose 14 days ended by 24 September 2026"
+    assert (decision.period_start, decision.period_end) == ("", "")
+    unverified = route("What was the trial conversion rate last month?", complete=llm)
+    assert (unverified.verified_id, unverified.period, unverified.period_start) == ("", august["period"], "2026-08-01")
+
+
 def test_every_verified_question_has_a_listed_metric():
     assert {item.metric for item in load_verified()} <= set(router.METRICS)
 

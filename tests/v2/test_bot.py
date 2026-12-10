@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from slackbot.v2 import bot
-from slackbot.v2.analysis_engine import engine
+from slackbot.v2.analysis_engine import engine, verified
 from slackbot.v2.analysis_engine.engine import EngineRequest, EngineResult
 from slackbot.v2.orchestration import router, thread_state
 from slackbot.v2.orchestration.router import METRICS, Decision
@@ -122,6 +122,28 @@ def test_a_near_miss_reaches_the_engine_without_a_verified_id_even_when_the_rout
     assert asked == [replace(expected, verified_id="", period_start="2025-01-01", period_end="2026-01-01")]
     assert thread_state.ANSWERS.get("C1:1").decision.verified_id == ""
     assert (reply["route"], reply["sql"]) == ("answer", sql)
+
+
+def test_a_verified_answer_is_shown_with_its_own_period_and_no_retry_when_the_router_defaults_to_august(monkeypatch):
+    # The reviewer's real call, 2026-12-10: the checked 53.3% never appeared; August's 53.86% from AI-written SQL did.
+    question = "What is the trial conversion rate?"
+    router_reply = {"action": "answer", "metric": "trial_conversion_rate", "unit": "percent"}
+    router_reply |= {"period": "August 2026 (latest complete month)", "period_start": "2026-08-01", "period_end": "2026-09-01"}
+    monkeypatch.setattr(router, "_complete", lambda messages: (json.dumps(router_reply), 900))
+    item = verified.by_id("trial_conversion_rate")
+    asked = []
+
+    def run(request):
+        asked.append(request)
+        return EngineResult("dataframe", pd.DataFrame(list(item.expected)), item.sql, source="verified query")
+
+    monkeypatch.setattr(engine, "run_question", run)
+    monkeypatch.setattr(sentence, "write", lambda *args: Opening("The trial conversion rate is 53.32%."))
+    reply = bot.answer(question, thread_id="C1:1")
+    assert [(request.verified_id, request.period, request.period_start) for request in asked] == [(item.id, item.period, "")]
+    assert reply["route"] == "answer" and reply["sql"] == item.sql
+    assert "Period: trials whose 14 days ended by 24 September 2026._\n" in reply["text"]
+    assert "Source: verified query" in reply["text"]
 
 
 def test_an_answer_settles_the_thread_state_and_is_remembered(monkeypatch):

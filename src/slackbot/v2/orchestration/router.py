@@ -321,7 +321,8 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
     # Only a question worded like a checked one gets its query. The model doesn't pick one: it matched near misses.
     # The message as typed comes first, because the model sometimes rewrites one that is already worded that way.
     checked = match(question) or match(standalone)
-    # A checked question knows its own metric, whatever the model called it.
+    # A checked question knows its own metric and period, whatever the model said. The model's default period once
+    # set a checked query for every finished trial against August's bounds, so its bounds are dropped as well.
     metric = checked.metric if checked else _text(data, "metric")
     listed = METRICS.get(metric)
     return Decision(
@@ -330,9 +331,9 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
         metric=metric,
         label=listed.label if listed else _text(data, "label") or metric.replace("_", " "),
         definition=listed.definition if listed else _text(data, "definition"),
-        period=_text(data, "period") or (checked.period if checked else ""),
-        period_start=_date(data, "period_start"),
-        period_end=_date(data, "period_end"),
+        period=checked.period if checked else _text(data, "period"),
+        period_start="" if checked else _date(data, "period_start"),
+        period_end="" if checked else _date(data, "period_end"),
         filters=_filters(data.get("filters")),
         unit=data.get("unit") if data.get("unit") in UNITS else "other",
         shape=data.get("shape") if data.get("shape") in SHAPES else "number",
