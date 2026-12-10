@@ -36,6 +36,11 @@ Read `PROJECT_CONTEXT.md` first for what this project is. The designs are in `do
 ## PandasAI
 - Use PandasAI 3.0.0 only, the pinned version. Check https://docs.pandas-ai.com/v3 before writing or changing PandasAI code; code written for older versions (v1, v2) won't work.
 - Keep each version's PandasAI datasets under its own name: `beam-v1/<table>` and `beam-v2/<table>`.
+- Facts about 3.0.0 checked in this repo's environment (2026-12-09):
+  - `pai.create()` writes `datasets/<org>/<table>/schema.yaml`, and charts go to `exports/charts/`. Both land next to the nearest `pyproject.toml` above the working folder, so run from the repo root (both folders are git-ignored).
+  - `${DB_PASS}`-style placeholders in the connection are not filled in, although the v3 docs say they are. Pass real values from the environment, so the saved `schema.yaml` holds the database password in plain text. Never print, log, or copy it.
+  - The connection's `port` must be an integer.
+  - `pai.create(path=..., description=..., source={"type": "postgres", "connection": {...}, "table": ...}, columns=[...])` with a `LiteLLM(model=...)` from `pandasai_litellm.litellm` set through `pai.config.set({"llm": ...})` answered a revenue question correctly in about 5 seconds, as a `NumberResponse`.
 - PandasAI rewrites SQL before running it. SQL that survives the rewrite:
   - `DATE_TRUNC('month', ...)`, never `TO_CHAR(..., 'YYYY-MM')` (the format is dropped).
   - Cast to `NUMERIC` before dividing, e.g. `ROUND(CAST(x AS NUMERIC) / COUNT(*), 4)` (a `DOUBLE PRECISION` cast breaks `ROUND`).
@@ -45,5 +50,6 @@ Read `PROJECT_CONTEXT.md` first for what this project is. The designs are in `do
 
 ## Data
 - The course's Postgres database, through a read-only login (`DB_*` variables). Five tables: users, subscriptions, payments, sessions, trials.
+- The login has SELECT only: no INSERT, UPDATE, DELETE, or TRUNCATE on any table, and no CREATE in the schema. `SET statement_timeout = '15s'` works on its connections and cancels longer queries. Direct SQLAlchemy connections need `sslmode=require`.
 - The data ends on 2026-09-24; the latest complete month is August 2026.
 - Business rules and column meanings are in `semantic_layer/` (one `schema.yaml` per table).
