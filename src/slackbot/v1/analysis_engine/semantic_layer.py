@@ -13,7 +13,8 @@ import yaml
 from pandasai.data_loader.loader import DatasetLoader
 from pandasai.data_loader.semantic_layer_schema import SemanticLayerSchema
 
-SEMANTIC_LAYER_DIR = Path(__file__).resolve().parents[4] / "semantic_layer"
+REPO_ROOT = Path(__file__).resolve().parents[4]
+SEMANTIC_LAYER_DIR = REPO_ROOT / "semantic_layer"
 TABLES = ("users", "subscriptions", "payments", "sessions", "trials")
 DATASET_ORG = "beam-v1"
 
@@ -61,7 +62,7 @@ def build_schema(table: str, connection: dict) -> SemanticLayerSchema:
     return SemanticLayerSchema(**spec)
 
 
-def load_table(table: str, connection: dict):
+def load_table(table: str, connection: dict, read_sql=None):
     """Return a PandasAI virtual dataframe for one table; no query runs until it's used.
 
     PandasAI counts each table's rows every time it builds a prompt. The data doesn't
@@ -73,6 +74,10 @@ def load_table(table: str, connection: dict):
         One of ``TABLES``.
     connection : dict
         As returned by ``connection_from_env``.
+    read_sql : callable, optional
+        Runs the table's queries in place of PandasAI's connector, with its signature
+        ``(connection_info, query, params)``. PandasAI still rewrites and safety-checks
+        each query first.
 
     Returns
     -------
@@ -81,4 +86,6 @@ def load_table(table: str, connection: dict):
     schema = build_schema(table, connection)
     loader = DatasetLoader.create_loader_from_schema(schema, f"{DATASET_ORG}/{table}")
     loader.get_row_count = cache(loader.get_row_count)
+    if read_sql is not None:
+        loader._get_loader_function = lambda source_type: read_sql
     return loader.load()

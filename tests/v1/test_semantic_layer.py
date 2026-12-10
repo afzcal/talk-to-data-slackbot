@@ -64,6 +64,19 @@ def test_row_count_is_queried_once(monkeypatch):
     assert len(queries) == 1
 
 
+def test_queries_go_through_the_given_reader():
+    calls = []
+
+    def read_sql(connection_info, query, params=None):
+        calls.append(query)
+        return pd.DataFrame({"count": [42]})
+
+    df = load_table("trials", FAKE_CONNECTION, read_sql=read_sql)
+    assert df.rows_count == 42
+    assert len(calls) == 1
+    assert "trials" in calls[0]
+
+
 def test_build_schema_rejects_unknown_table():
     with pytest.raises(ValueError):
         build_schema("refunds", FAKE_CONNECTION)
