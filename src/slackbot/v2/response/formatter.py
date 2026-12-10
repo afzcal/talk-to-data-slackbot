@@ -18,7 +18,7 @@ import pandas as pd
 from slackbot.contract import BotReply
 from slackbot.v2.analysis_engine.engine import EngineResult
 from slackbot.v2.orchestration.router import Decision
-from slackbot.v2.response import dates
+from slackbot.v2.response import dates, periods
 from slackbot.v2.response.checks import Check
 
 logger = logging.getLogger(__name__)
@@ -365,10 +365,15 @@ def _sentence_end(text: str) -> str:
 
 
 def footer(decision: Decision, result: EngineResult) -> str:
-    """Write the two lines under every answer: the definition and period, then the data date and source."""
+    """Write the two lines under every answer: the definition and period, then the data date and source.
+
+    The period line is never left out: when the router gave no period, it
+    is read from the SQL's bounds, and failing that it says "as asked".
+    """
+    period = decision.period or periods.described(result.sql) or "as asked"
     terms = [
         _sentence_end(decision.definition),
-        _sentence_end(f"Period: {decision.period}") if decision.period else "",
+        _sentence_end(f"Period: {period}"),
         _sentence_end(f"Filters: {', '.join(decision.filters)}") if decision.filters else "",
     ]
     lines = [" ".join(term for term in terms if term)]

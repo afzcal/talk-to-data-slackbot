@@ -119,14 +119,30 @@ def test_the_reply_is_the_sentence_then_the_definition_and_period_then_the_sourc
     assert "churn_rate" not in reply["text"]
 
 
-def test_the_footer_names_the_source_and_skips_what_is_missing():
+def test_the_footer_names_the_source_and_skips_a_missing_definition_or_filter_but_never_the_period():
     bare = Decision("answer", "q")
     assert footer(bare, EngineResult("number", 1, "SELECT 1")) == (
-        "_Data through 24 September 2026. Source: AI-written SQL. Reply_ `sql` _to see the query._"
+        "_Period: as asked._\n_Data through 24 September 2026. Source: AI-written SQL. Reply_ `sql` _to see the query._"
     )
-    assert footer(bare, EngineResult("string", "x", None)) == "_Data through 24 September 2026. Source: AI-written SQL._"
+    assert footer(bare, EngineResult("string", "x", None)) == (
+        "_Period: as asked._\n_Data through 24 September 2026. Source: AI-written SQL._"
+    )
     odd = Decision("answer", "q", definition="Mean of duration_minutes, see <https://x.example|docs>", period="2025")
     assert footer(odd, CHURN_RESULT).splitlines()[0] == "_Mean of duration minutes, see docs. Period: 2025._"
+
+
+def test_a_period_the_router_did_not_give_is_read_from_the_sqls_bounds():
+    # The reviewer's real call, 2026-12-10: revenue by plan for 2025 went out with no period line at all.
+    no_period = Decision("answer", "q", metric="revenue", label="revenue", definition=METRICS["revenue"].definition, unit="usd")
+    bounded = "SELECT plan, SUM(amount_usd) AS revenue_usd FROM payments WHERE payment_date >= '2025-01-01' AND payment_date < '2026-01-01' GROUP BY 1"
+    by_extract = "SELECT SUM(amount_usd) AS revenue_usd FROM payments WHERE EXTRACT(YEAR FROM payment_date) = 2025"
+    unbounded = "SELECT SUM(amount_usd) AS revenue_usd FROM payments"
+    lines = {sql: footer(no_period, EngineResult("number", 1, sql)).splitlines()[0] for sql in (bounded, by_extract, unbounded)}
+    assert lines[bounded] == lines[by_extract] == f"_{METRICS['revenue'].definition} Period: 2025._"
+    assert lines[unbounded] == f"_{METRICS['revenue'].definition} Period: as asked._"
+    # The router's own words come first when it gave them.
+    in_words = Decision("answer", "q", period="last year", filters=("EU",))
+    assert footer(in_words, EngineResult("number", 1, bounded)).splitlines()[0] == "_Period: last year. Filters: EU._"
 
 
 def test_several_rows_are_a_sentence_then_a_table_with_readable_headers():

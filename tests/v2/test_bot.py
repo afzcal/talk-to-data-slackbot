@@ -282,10 +282,29 @@ def test_a_limit_is_not_retried(monkeypatch):
     assert len(fakes.asked) == 1 and "hit a limit" in reply["text"]
 
 
+def test_a_plot_request_asks_when_the_router_settles_nothing_and_otherwise_gets_its_chart_and_period(monkeypatch):
+    # The reviewer's real call, 2026-12-10: the router's reply held only its own clarifying question, the engine
+    # answered that, and someone who typed "Plot" got a 20-row table with no period line.
+    replies = [{"question": "What do you mean by revenue?"}, {"action": "answer", "metric": "revenue", "unit": "usd", "shape": "table"}]
+    monkeypatch.setattr(router, "_complete", lambda messages: (json.dumps(replies.pop(0)), 800))
+    months = pd.DataFrame({"month": pd.date_range("2025-01-01", periods=12, freq="MS"), "revenue_usd": [50000.0 + 1000 * n for n in range(12)]})
+    sql = "SELECT DATE_TRUNC('month', payment_date) AS month, SUM(amount_usd) AS revenue_usd FROM payments WHERE payment_date >= '2025-01-01' AND payment_date < '2026-01-01' GROUP BY 1 ORDER BY 1"
+    asked = []
+    monkeypatch.setattr(engine, "run_question", lambda request: asked.append(request) or EngineResult("dataframe", months, sql))
+    monkeypatch.setattr(sentence, "write", lambda *args: Opening("Monthly revenue rose through 2025."))
+    monkeypatch.setattr(charts, "draw_chart", lambda *args: "/abs/revenue.png")
+    unsettled = bot.answer("Plot monthly revenue for 2025.", thread_id="C1:1")
+    assert (unsettled["route"], unsettled["text"], asked) == ("ask", router.ASK_TEXT, [])
+    reply = bot.answer("Plot monthly revenue for 2025.", thread_id="C1:2")
+    assert (reply["route"], reply["chart_path"], len(asked)) == ("answer", "/abs/revenue.png", 1)
+    assert f"_{METRICS['revenue'].definition} Period: 2025._" in reply["text"]
+
+
 def test_answer_works_without_thread_or_user(monkeypatch):
     Fakes(monkeypatch, decision=Decision("answer", "How are we doing?"), results=[EngineResult("string", "ok", None)])
     monkeypatch.setattr(sentence, "write", lambda question, decision, shown: Opening(shown.text, written_by="engine"))
-    assert bot.answer("How are we doing?")["text"] == "ok\n_Data through 24 September 2026. Source: AI-written SQL._"
+    footer = "_Period: as asked._\n_Data through 24 September 2026. Source: AI-written SQL._"
+    assert bot.answer("How are we doing?")["text"] == f"ok\n{footer}"
 
 
 @pytest.mark.parametrize(
