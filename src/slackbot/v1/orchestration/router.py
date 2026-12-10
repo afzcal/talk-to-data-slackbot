@@ -34,6 +34,10 @@ GREETING = re.compile(
     r"|what can you do)\b[\s!.,?]*(there|team|bot|all|everyone|again|so much|a lot)?[\s!.,?]*$",
     re.IGNORECASE,
 )
+PERIOD_WORD = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|September|October|November|December|\d{4})\b",
+    re.IGNORECASE,
+)
 THANKS = re.compile(r"\b(thanks|thank you|thx|ty|cheers)\b", re.IGNORECASE)
 HELLO_TEXT = (
     "Hi! I answer questions about Beam's data: users, subscriptions, payments, sessions, and trials, "
@@ -64,7 +68,7 @@ Decide what to do with the new message. Reply with a JSON object with these keys
 - "tables": the tables the answer needs.
 - "output": "chart" if asked to plot or chart; "table" for a breakdown by group or by month; "text" if the answer is a name or category; otherwise "number".
 - "unit": "percent" for shares and rates (churn, conversion, share of users); "usd" for money; "minutes" for durations; "count" for counts; otherwise "none".
-- "assumed_period": the period you chose when the message needs one and gives none; otherwise "".
+- "assumed_period": only when the message names no period at all, the period you chose; otherwise "".
 - "title": for a chart, a short title with its period; otherwise "".
 Leave out keys that would be empty or false.
 
@@ -125,6 +129,7 @@ def _setup() -> None:
     global _ready
     if not _ready:
         load_dotenv()
+        logging.getLogger("LiteLLM").setLevel(logging.WARNING)
         _ready = True
 
 
@@ -189,6 +194,14 @@ def _pick_tables(names) -> list[str]:
     return [table for table in TABLES if table in picked]
 
 
+def _assumed_period(value, question: str) -> str:
+    """The router's assumed period, unless the message already names its month or year."""
+    period = str(value or "").strip()
+    words = PERIOD_WORD.findall(period)
+    named = any(re.search(rf"\b{word}\b", question, re.IGNORECASE) for word in words)
+    return "" if named else period
+
+
 def _parse(raw: str, question: str) -> Decision:
     data = json.loads(raw)
     action = data.get("action") if data.get("action") in ("answer", "ask", "refuse") else "answer"
@@ -203,7 +216,7 @@ def _parse(raw: str, question: str) -> Decision:
         tables=_pick_tables(data.get("tables")),
         output=data.get("output") if data.get("output") in OUTPUTS else "text",
         unit=data.get("unit") if data.get("unit") in UNITS else "none",
-        assumed_period=str(data.get("assumed_period") or "").strip(),
+        assumed_period=_assumed_period(data.get("assumed_period"), question),
         title=str(data.get("title") or "").strip(),
         follow_up=data.get("follow_up") is True,
     )

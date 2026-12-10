@@ -128,3 +128,27 @@ def test_system_prompt_describes_every_table_and_the_latest_month(llm):
     assert "August 2026" in system
     assert "JSON" in system
     assert "Leave out keys that would be empty or false" in system
+
+
+@pytest.mark.parametrize(
+    "message, assumed, kept",
+    [
+        ("How many trials started in September 2026?", "September 2026", ""),
+        ("And in May?", "May 2026", ""),
+        ("What was our total revenue?", "August 2026", "August 2026"),
+        ("What was the revenue?", "the latest complete month, August 2026", "the latest complete month, August 2026"),
+    ],
+)
+def test_assumed_period_is_dropped_when_the_message_names_it(llm, message, assumed, kept):
+    llm({"action": "answer", "question": f"{message} ({assumed})", "tables": ["payments"], "assumed_period": assumed})
+    assert route(message).assumed_period == kept
+
+
+def test_setup_quiets_litellm_info_logs(monkeypatch):
+    import logging
+
+    monkeypatch.setattr(router, "_ready", False)
+    monkeypatch.setattr(router, "load_dotenv", lambda: None)
+    monkeypatch.setattr(logging.getLogger("LiteLLM"), "level", logging.NOTSET)
+    router._setup()
+    assert logging.getLogger("LiteLLM").level == logging.WARNING
