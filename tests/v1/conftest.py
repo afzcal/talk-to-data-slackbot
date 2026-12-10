@@ -12,3 +12,12 @@ def no_real_llm_calls(monkeypatch):
 
     monkeypatch.setattr(llm, "complete_json", refuse)
     monkeypatch.setattr(llm, "warm_up", refuse)
+
+
+@pytest.fixture(autouse=True)
+def question_log_in_tmp(monkeypatch, tmp_path):
+    """Keep the question log out of the repo's logs/ folder."""
+    from slackbot.v1.response import logger
+
+    monkeypatch.setattr(logger, "LOG_PATH", tmp_path / "v1_questions.jsonl")
+    return tmp_path / "v1_questions.jsonl"

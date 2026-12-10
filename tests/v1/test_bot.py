@@ -1,16 +1,20 @@
+import json
 import logging
 import os
 import subprocess
 import sys
 
+import pandas as pd
 import pytest
 
 from slackbot.v1 import bot
 from slackbot.v1.analysis_engine import engine
 from slackbot.v1.analysis_engine.engine import EngineResult
 from slackbot.v1.orchestration import router
+from slackbot.v1.orchestration.cache import AnswerCache
 from slackbot.v1.orchestration.memory import ThreadMemory
 from slackbot.v1.orchestration.router import Decision
+from slackbot.v1.response import formatter
 from slackbot.v1.response.checks import ERROR_TEXT
 
 # Records every DNS lookup and connection attempt, since a library may swallow the error.
@@ -30,6 +34,8 @@ import slackbot.v1.slack_app
 print(attempts)
 """
 
+ROUTE = router.route
+
 APRIL = Decision(
     action="answer",
     question="What was the monthly churn rate for paid plans in April 2026?",
@@ -46,6 +52,7 @@ def no_engine(*args, **kwargs):
 @pytest.fixture(autouse=True)
 def fresh_memory(monkeypatch):
     monkeypatch.setattr(bot, "_memory", ThreadMemory())
+    monkeypatch.setattr(bot, "_cache", AnswerCache())
 
 
 @pytest.fixture
@@ -189,3 +196,77 @@ def test_warm_up_warms_the_engine_and_the_router(monkeypatch):
     monkeypatch.setattr(router, "warm_up", lambda: calls.append("router"))
     bot.warm_up()
     assert calls == ["engine", "router"]
+
+
+METHODS = pd.DataFrame({"method": ["card", "paypal"], "revenue": [185530.0, 76960.0]})
+BY_METHOD = Decision("answer", "How much revenue came from each payment method in 2024?", tables=["payments"],
+                     output="table", unit="usd")
+
+
+def counting_engine(monkeypatch, result):
+    calls = []
+    monkeypatch.setattr(engine, "run", lambda *a, **k: calls.append(a) or result)
+    return calls
+
+
+def test_show_it_as_a_chart_reshapes_the_last_answer_without_the_engine(monkeypatch, routes):
+    calls = counting_engine(monkeypatch, EngineResult("dataframe", METHODS, "SELECT method, SUM(amount_usd)"))
+    routes(BY_METHOD)
+    bot.answer("How much revenue came from each payment method in 2024?", thread_id="C1:1.0")
+    drawn = []
+    monkeypatch.setattr(formatter, "draw_chart", lambda df, title, unit: drawn.append(title) or "/abs/c.png")
+    monkeypatch.setattr(router, "route", ROUTE)
+    reply = bot.answer("show it as a chart", thread_id="C1:1.0")
+    assert len(calls) == 1
+    assert reply["chart_path"] == "/abs/c.png"
+    assert drawn == [BY_METHOD.question]
+    assert "$185,530" in reply["text"]
+
+
+def test_show_me_the_sql_returns_the_last_answers_sql(monkeypatch, routes):
+    counting_engine(monkeypatch, EngineResult("dataframe", METHODS, "SELECT method, SUM(amount_usd)"))
+    routes(BY_METHOD)
+    bot.answer("How much revenue came from each payment method in 2024?", thread_id="C1:1.0")
+    monkeypatch.setattr(router, "route", ROUTE)
+    reply = bot.answer("show me the SQL", thread_id="C1:1.0")
+    assert "SELECT method, SUM(amount_usd)" in reply["text"]
+    assert reply["sql"] == "SELECT method, SUM(amount_usd)"
+
+
+def test_a_repeated_question_in_a_new_thread_comes_from_the_cache(monkeypatch, routes):
+    calls = counting_engine(monkeypatch, EngineResult("number", 91632.0, "SELECT SUM(amount_usd)"))
+    seen = routes(Decision("answer", "What was our total revenue in March 2026?", tables=["payments"], unit="usd"))
+    first = bot.answer("What was our total revenue in March 2026?", thread_id="C1:1.0")
+    second = bot.answer("what was our total revenue in march 2026", thread_id="C1:2.0")
+    assert first == second
+    assert len(calls) == 1
+    assert len(seen) == 1
+
+
+def test_the_same_standalone_question_reuses_the_answer(monkeypatch, routes):
+    calls = counting_engine(monkeypatch, EngineResult("number", 91632.0, "SELECT SUM(amount_usd)"))
+    routes(Decision("answer", "What was our total revenue in March 2026?", tables=["payments"], unit="usd"))
+    bot.answer("What was our total revenue in March 2026?", thread_id="C1:1.0")
+    bot.answer("Revenue for March 2026, please", thread_id="C1:2.0")
+    assert len(calls) == 1
+
+
+def test_errors_are_not_cached(monkeypatch, routes):
+    calls = counting_engine(monkeypatch, EngineResult("error", None, None, error="RuntimeError"))
+    routes(Decision("answer", "What was our total revenue in March 2026?", tables=["payments"]))
+    bot.answer("What was our total revenue in March 2026?", thread_id="C1:1.0")
+    bot.answer("What was our total revenue in March 2026?", thread_id="C1:2.0")
+    assert len(calls) == 2
+
+
+def test_every_question_goes_to_the_log(monkeypatch, routes, question_log_in_tmp):
+    counting_engine(monkeypatch, EngineResult("number", 91632.0, "SELECT SUM(amount_usd)"))
+    routes(Decision("answer", "What was our total revenue in March 2026?", tables=["payments"], unit="usd"))
+    bot.answer("What was our total revenue in March 2026?", thread_id="C1:1.0", user_id="U1")
+    bot.answer("Change the monthly plan's price to 15 dollars.")
+    lines = [json.loads(line) for line in question_log_in_tmp.read_text().splitlines()]
+    assert [line["route"] for line in lines] == ["answer", "refuse"]
+    assert lines[0]["sql"] == "SELECT SUM(amount_usd)"
+    assert lines[0]["user_id"] == "U1"
+    assert set(lines[0]["seconds"]) == {"intake", "router", "engine", "response", "total"}
+    assert "$91,632" in lines[0]["answer"]
