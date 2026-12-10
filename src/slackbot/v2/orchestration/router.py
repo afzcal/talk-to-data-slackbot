@@ -140,10 +140,11 @@ filters, and period (a follow-up, a relative or missing date, a vague metric), w
 Write "reply": one short question that stands on its own and offers two or three concrete options, e.g. "To see \
 how Beam is doing, do you mean revenue, active paid subscriptions, or churn rate, and for August 2026 or the last \
 three months?"
-- "refuse" when it asks to change data, asks for individual users' data (IDs, emails, lists of users), or needs \
-data Beam doesn't have (refunds, ad spend or marketing, plan upgrades or downgrades, anything outside these tables, \
+- "refuse" when it asks to change data, asks for rows about named or listed users (their IDs, names, emails, or a \
+list of users, such as the five who spent the most), or needs data Beam doesn't have (refunds, ad spend or marketing, plan upgrades or downgrades, anything outside these tables, \
 or dates after 2026-09-24 such as forecasts). Write "reply": one or two sentences saying why, then the nearest \
-question you can answer.
+question you can answer. Summaries over users are fine and get "answer": counts, averages, medians, percentiles, \
+and quartiles, including of each user's own total (e.g. "the quartiles of session minutes per user").
 - "reformat" when thread_state is set and the message only asks to show the last answer differently (reformat it, \
 make it more readable, show it as a table, a list, or a chart), with no new data. Write "layout": "table", "list", \
 "chart", or "any" when they don't say which.

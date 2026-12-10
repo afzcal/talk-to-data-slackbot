@@ -410,3 +410,11 @@ def test_the_prompt_names_the_only_four_actions_and_asks_every_answer_for_its_me
     prompt = " ".join(router.SYSTEM_PROMPT.split())
     assert 'Set "action" to exactly one of these four' in prompt
     assert 'An "answer" always gives "metric" and "period"' in prompt
+
+
+def test_summaries_over_users_are_answered_and_only_rows_about_users_are_refused():
+    prompt = " ".join(router.SYSTEM_PROMPT.split())
+    assert "individual users' data" not in prompt
+    assert "Summaries over users are fine" in prompt
+    assert "counts, averages, medians, percentiles, and quartiles" in prompt
+    assert "rows about named or listed users" in prompt
