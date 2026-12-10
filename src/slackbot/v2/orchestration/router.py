@@ -17,6 +17,7 @@ from typing import Literal
 
 from slackbot.v2 import env, llm
 from slackbot.v2.analysis_engine.verified import match
+from slackbot.v2.intake.rules import LAYOUT_WORDS
 from slackbot.v2.orchestration.thread_state import ThreadState
 
 logger = logging.getLogger(__name__)
@@ -299,6 +300,13 @@ def _filters(value) -> tuple[str, ...]:
     return tuple(str(item).strip() for item in value if str(item).strip())
 
 
+def _shape(question: str, given) -> str:
+    """Pick the shape: a chart when the typed message asks for one in so many words, else the model's, else a number."""
+    if set(re.findall(r"[a-z]+", question.lower())) & LAYOUT_WORDS["chart"]:
+        return "chart"
+    return given if given in SHAPES else "number"
+
+
 def _action(data: dict) -> str:
     """Read the action loosely: any casing, a few synonyms, and a guess from the other keys when it's unknown."""
     action = ACTION_NAMES.get(str(data.get("action") or "").strip().lower())
@@ -324,6 +332,10 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
     # A checked question knows its own metric and period, whatever the model said. The model's default period once
     # set a checked query for every finished trial against August's bounds, so its bounds are dropped as well.
     metric = checked.metric if checked else _text(data, "metric")
+    period = checked.period if checked else _text(data, "period")
+    if not metric and not period:
+        # Nothing is settled: answering would hand the engine the model's own words, once its clarifying question.
+        return Decision("ask", question, text=_text(data, "reply") or ASK_TEXT, tokens=tokens)
     listed = METRICS.get(metric)
     return Decision(
         "answer",
@@ -331,12 +343,12 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
         metric=metric,
         label=listed.label if listed else _text(data, "label") or metric.replace("_", " "),
         definition=listed.definition if listed else _text(data, "definition"),
-        period=checked.period if checked else _text(data, "period"),
+        period=period,
         period_start="" if checked else _date(data, "period_start"),
         period_end="" if checked else _date(data, "period_end"),
         filters=_filters(data.get("filters")),
         unit=data.get("unit") if data.get("unit") in UNITS else "other",
-        shape=data.get("shape") if data.get("shape") in SHAPES else "number",
+        shape=_shape(question, data.get("shape")),
         chart_title=_text(data, "chart_title"),
         y_label=_text(data, "y_label"),
         verified_id=checked.id if checked else "",
@@ -347,7 +359,7 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
 def _fallback(question: str, state: ThreadState | None) -> Decision:
     """Answer the question as asked, keeping what the thread already settled except its period."""
     if state is None:
-        return Decision("answer", question)
+        return Decision("answer", question, shape=_shape(question, None))
     label = METRICS[state.metric].label if state.metric in METRICS else state.metric.replace("_", " ")
     return Decision(
         "answer",
@@ -357,7 +369,7 @@ def _fallback(question: str, state: ThreadState | None) -> Decision:
         definition=state.definition,
         filters=state.filters,
         unit=state.unit,
-        shape=state.shape,
+        shape=_shape(question, state.shape),
     )
 
 

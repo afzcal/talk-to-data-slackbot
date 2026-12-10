@@ -154,9 +154,39 @@ def test_action_names_are_read_loosely(data, action):
 
 
 def test_unknown_units_and_shapes_are_cleaned_and_filters_given_as_text_are_split():
-    llm = FakeLLM({"action": "answer", "question": "q", "unit": "dollars", "shape": "pie", "filters": "paid plans; EU"})
+    llm = FakeLLM({"action": "answer", "metric": "revenue", "unit": "dollars", "shape": "pie", "filters": "paid plans; EU"})
     decision = route("q", complete=llm)
     assert (decision.unit, decision.shape, decision.filters) == ("other", "number", ("paid plans", "EU"))
+
+
+def test_a_route_with_neither_a_metric_nor_a_period_asks_instead_of_answering():
+    # The reviewer's real call, 2026-12-10: the model put its own clarifying question under "question", with no
+    # action, metric, or period, and the engine was asked that question.
+    clarifying = "What do you mean by 'plan' for monthly revenue? Do you want it by free, monthly, and annual plans?"
+    decision = route("Plot monthly revenue by plan for 2025.", complete=lambda messages: (json.dumps({"question": clarifying}), 800))
+    assert decision == Decision("ask", "Plot monthly revenue by plan for 2025.", text=router.ASK_TEXT, tokens=800)
+    bare = route("How is engagement?", complete=FakeLLM({"action": "answer", "question": "What is engagement?", "unit": "count"}))
+    assert (bare.action, bare.text) == ("ask", router.ASK_TEXT)
+    with_reply = route("q", complete=FakeLLM({"action": "answer", "reply": "Which metric do you mean?"}))
+    assert (with_reply.action, with_reply.text) == ("ask", "Which metric do you mean?")
+
+
+def test_a_metric_or_a_period_is_enough_to_answer_and_a_verified_match_brings_both():
+    assert route("q", complete=FakeLLM({"action": "answer", "metric": "revenue"})).action == "answer"
+    assert route("q", complete=FakeLLM({"action": "answer", "period": "2025"})).action == "answer"
+    assert route("How many users signed up in 2024?", complete=FakeLLM({"action": "answer"})).action == "answer"
+
+
+def test_a_chart_word_in_the_typed_message_gives_a_chart_whatever_the_model_says():
+    # The reviewer's real call, 2026-12-10: someone who typed "Plot" got a 20-row table.
+    llm = FakeLLM({"action": "answer", "metric": "revenue", "period": "2025", "shape": "table"})
+    assert route("Plot monthly revenue by plan for 2025.", complete=llm).shape == "chart"
+    assert route("Can you graph signups by month in 2025?", complete=FakeLLM({"action": "answer", "metric": "signups"})).shape == "chart"
+    assert route("Monthly revenue by plan for 2025", complete=llm).shape == "table"
+    broken = route("Chart monthly revenue for 2025", complete=FakeLLM(exc=TimeoutError("slow")))
+    assert (broken.action, broken.shape) == ("answer", "chart")
+    followed_up = route("visualize it by plan instead", APRIL, complete=FakeLLM(exc=TimeoutError("slow")))
+    assert followed_up.shape == "chart"
 
 
 def test_the_period_comes_in_words_with_its_bounds():
