@@ -1,13 +1,129 @@
+import json
+
+import pytest
+
 from slackbot.v1.analysis_engine.semantic_layer import TABLES
+from slackbot.v1.orchestration import router
+from slackbot.v1.orchestration.memory import Turn
 from slackbot.v1.orchestration.router import Decision, route
 
+APRIL = Turn(
+    question="What was the monthly churn rate for paid plans in April 2026?",
+    reply="3.12%",
+    route="answer",
+    sql="SELECT CAST(a AS NUMERIC) / b FROM subscriptions",
+)
 
-def test_round_one_router_always_answers_with_every_table():
-    decision = route("How many users signed up in 2024?", thread_id="C1:1.0")
+
+@pytest.fixture
+def llm(monkeypatch):
+    """Stand-in for the router's OpenAI call: returns the queued JSON replies."""
+    calls = []
+
+    def use(*replies):
+        queue = list(replies)
+
+        def fake_call(messages):
+            calls.append(messages)
+            reply = queue.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply if isinstance(reply, str) else json.dumps(reply)
+
+        monkeypatch.setattr(router, "_call_llm", fake_call)
+        return calls
+
+    return use
+
+
+@pytest.mark.parametrize("greeting", ["hello", "Hi there!", "hey bot", "Good morning", "help", "thanks!", "Thank you so much"])
+def test_greetings_get_an_instant_reply_without_the_llm(llm, greeting):
+    calls = llm()
+    decision = route(greeting)
+    assert decision.action == "ask"
+    assert decision.text
+    assert decision.remember is False
+    assert calls == []
+
+
+def test_a_clear_question_is_answered_with_the_tables_and_shape_the_llm_picked(llm):
+    llm({"action": "answer", "reply": "", "question": "What was our total revenue in March 2026?", "follow_up": False,
+         "tables": ["payments"], "output": "number", "unit": "usd", "assumed_period": "", "title": ""})
+    decision = route("What was our total revenue in March 2026?")
     assert decision == Decision(
-        action="answer",
-        question="How many users signed up in 2024?",
-        tables=list(TABLES),
+        action="answer", question="What was our total revenue in March 2026?", tables=["payments"],
+        output="number", unit="usd",
     )
+
+
+def test_payments_with_users_also_gets_subscriptions_for_the_join(llm):
+    llm({"action": "answer", "question": "Revenue by country in 2025", "tables": ["users", "payments"],
+         "output": "table", "unit": "usd"})
+    assert route("Revenue by country in 2025").tables == ["users", "subscriptions", "payments"]
+
+
+def test_a_follow_up_is_rewritten_and_carries_the_previous_question_and_sql(llm):
+    calls = llm({"action": "answer", "question": "What was the monthly churn rate for paid plans in May 2026?",
+                 "follow_up": True, "tables": ["subscriptions"], "output": "number", "unit": "percent"})
+    decision = route("And in May?", previous=APRIL)
+    assert decision.question == "What was the monthly churn rate for paid plans in May 2026?"
+    assert APRIL.question in decision.context
+    assert APRIL.sql in decision.context
+    assert "same definition" in decision.context
+    assert APRIL.question in calls[0][-1]["content"]
+    assert "And in May?" in calls[0][-1]["content"]
+
+
+def test_a_follow_up_to_a_question_back_has_no_sql_context(llm):
+    llm({"action": "answer", "question": "What was our total revenue in August 2026?", "follow_up": True,
+         "tables": ["payments"], "output": "number", "unit": "usd", "assumed_period": "August 2026"})
+    previous = Turn("How are we doing?", "Which measure and period?", "ask")
+    decision = route("revenue", previous=previous)
     assert decision.context is None
-    assert decision.text is None
+    assert decision.assumed_period == "August 2026"
+
+
+def test_vague_question_gets_one_question_back(llm):
+    llm({"action": "ask", "reply": "Which measure (revenue, signups, churn, or active users) and which period?"})
+    decision = route("How are we doing?")
+    assert decision.action == "ask"
+    assert decision.text.startswith("Which measure")
+
+
+def test_refusal_uses_the_llm_reply(llm):
+    llm({"action": "refuse", "reply": "There's no refund data. I can show revenue by month instead."})
+    decision = route("Show me money we gave back")
+    assert decision.action == "refuse"
+    assert "revenue by month" in decision.text
+
+
+def test_ask_or_refuse_without_a_reply_gets_a_default_text(llm):
+    llm({"action": "ask", "reply": ""}, {"action": "refuse"})
+    assert route("Hmm?").text
+    assert route("Do the thing").text
+
+
+def test_router_failure_falls_back_to_answering_as_asked(llm):
+    llm(RuntimeError("API down"))
+    decision = route("How many trials started in September 2026?")
+    assert decision == Decision(action="answer", question="How many trials started in September 2026?")
+
+
+def test_bad_json_and_bad_fields_fall_back_to_safe_values(llm):
+    llm("not json", {"action": "dance", "question": "", "tables": ["refunds"], "output": "pie", "unit": "yen"})
+    assert route("How many users signed up in 2024?").tables == list(TABLES)
+    decision = route("How many users signed up in 2024?")
+    assert decision.action == "answer"
+    assert decision.question == "How many users signed up in 2024?"
+    assert decision.tables == list(TABLES)
+    assert (decision.output, decision.unit) == ("text", "none")
+
+
+def test_system_prompt_describes_every_table_and_the_latest_month(llm):
+    calls = llm({"action": "answer", "question": "q", "tables": ["users"]})
+    route("How many users signed up in 2024?")
+    system = calls[0][0]["content"]
+    for table in TABLES:
+        assert f"- {table}:" in system
+    assert "August 2026" in system
+    assert "JSON" in system

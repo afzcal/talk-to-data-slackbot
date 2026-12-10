@@ -77,6 +77,13 @@ def test_queries_go_through_the_given_reader():
     assert "trials" in calls[0]
 
 
+def test_summary_has_the_first_sentence_and_the_columns():
+    line = semantic_layer.summary("users")
+    assert line.startswith("One row per user who signed up for Beam, from 2022-01-01 through 2026-09-24")
+    assert line.endswith("Columns: user_id, signup_date, country, device_type.")
+    assert "4.3 million sessions from 29,568 users" in semantic_layer.summary("sessions")
+
+
 def test_build_schema_rejects_unknown_table():
     with pytest.raises(ValueError):
         build_schema("refunds", FAKE_CONNECTION)

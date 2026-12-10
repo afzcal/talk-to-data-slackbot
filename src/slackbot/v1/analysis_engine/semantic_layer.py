@@ -6,6 +6,7 @@ lands on disk: no ``pai.create()`` and no ``datasets/`` folder.
 
 import copy
 import os
+import re
 from functools import cache
 from pathlib import Path
 
@@ -24,6 +25,24 @@ def _spec(table: str) -> dict:
     if table not in TABLES:
         raise ValueError(f"Unknown table: {table}")
     return yaml.safe_load((SEMANTIC_LAYER_DIR / f"{table}.yaml").read_text())
+
+
+def summary(table: str) -> str:
+    """One line for the router: the table description's first sentence and its columns.
+
+    Parameters
+    ----------
+    table : str
+        One of ``TABLES``.
+
+    Returns
+    -------
+    str
+    """
+    spec = _spec(table)
+    first_sentence = re.split(r"(?<=\.)\s", spec["description"].strip(), maxsplit=1)[0]
+    columns = ", ".join(column["name"] for column in spec["columns"])
+    return f"{first_sentence} Columns: {columns}."
 
 
 def connection_from_env() -> dict:

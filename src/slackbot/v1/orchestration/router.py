@@ -1,15 +1,78 @@
 """Router: decide whether to answer, ask what the user means, or refuse.
 
-Round 1 always answers, with every table. Round 2 adds ask and refuse, table picking,
-and the thread's earlier question as context.
+Greetings get an instant reply by rule. Everything else goes to one small LLM call that
+returns JSON: the action, the tables the answer needs, the question rewritten to stand
+alone (for follow-ups like "And in May?"), and how the answer should look. For a
+follow-up, the previous question and its SQL go to the engine as context, so the
+answer keeps the same definition and filters.
 """
 
+import json
+import logging
+import os
+import re
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Literal
 
-from slackbot.v1.analysis_engine.semantic_layer import TABLES
+from dotenv import load_dotenv
+
+from slackbot.v1.analysis_engine.engine import DEFAULT_MODEL
+from slackbot.v1.analysis_engine.semantic_layer import TABLES, summary
+from slackbot.v1.orchestration.memory import Turn
+
+logger = logging.getLogger(__name__)
 
 Action = Literal["answer", "ask", "refuse"]
+Output = Literal["number", "table", "chart", "text"]
+Unit = Literal["count", "usd", "percent", "minutes", "none"]
+OUTPUTS = ("number", "table", "chart", "text")
+UNITS = ("count", "usd", "percent", "minutes", "none")
+
+GREETING = re.compile(
+    r"^\s*(hi|hello|hey|hiya|howdy|yo|good (morning|afternoon|evening)|thanks|thank you|thx|ty|cheers|help"
+    r"|what can you do)\b[\s!.,?]*(there|team|bot|all|everyone|again|so much|a lot)?[\s!.,?]*$",
+    re.IGNORECASE,
+)
+THANKS = re.compile(r"\b(thanks|thank you|thx|ty|cheers)\b", re.IGNORECASE)
+HELLO_TEXT = (
+    "Hi! I answer questions about Beam's data: users, subscriptions, payments, sessions, and trials, "
+    "through 2026-09-24. Try \"What was our total revenue in March 2026?\" or \"Plot monthly revenue for 2025.\""
+)
+THANKS_TEXT = "You're welcome. Ask me anything else about Beam's data."
+ASK_TEXT = (
+    "Which measure do you mean (for example revenue, signups, churn, or active users), "
+    "and for which period?"
+)
+REFUSE_TEXT = (
+    "I can't help with that. I answer questions about Beam's users, subscriptions, payments, sessions, "
+    "and trials."
+)
+MAX_PREVIOUS_REPLY = 300
+
+ROUTER_PROMPT = """You are the router for Beam's data Slackbot. Beam is a streaming app. Its data runs from 2022-01-01 to 2026-09-24; treat 2026-09-24 as today. The latest complete month is August 2026.
+
+Tables:
+{tables}
+Joins: payments.subscription_id = subscriptions.subscription_id; subscriptions, sessions, and trials link to users on user_id.
+
+Decide what to do with the new message. Reply with a JSON object with these keys:
+- "action": "answer" if the tables can answer it, "ask" if it's too vague to answer, "refuse" if it must not be answered.
+- "reply": for ask or refuse, the message to send; otherwise "".
+- "question": for answer, the full question to answer, standalone.
+- "follow_up": true if the new message builds on the previous turn.
+- "tables": the tables the answer needs.
+- "output": "chart" if asked to plot or chart; "table" for a breakdown by group or by month; "text" if the answer is a name or category; otherwise "number".
+- "unit": "percent" for shares and rates (churn, conversion, share of users); "usd" for money; "minutes" for durations; "count" for counts; otherwise "none".
+- "assumed_period": the period you chose when the message needs one and gives none; otherwise "".
+- "title": for a chart, a short title with its period; otherwise "".
+
+Rules:
+- Ask one short question back when the message names no measure or is too vague to answer ("How are we doing?", "Which market is doing best?"): which measure (for example revenue, signups, churn, or active users) and which period.
+- Refuse requests to change data (the bot and its database login are read-only); requests for individual users or personal data, such as user IDs (offer counts by market, device, or plan); and questions about data Beam doesn't have, such as refunds, ad spend, costs, or plan changes (say it isn't in the data and offer the nearest question you can answer). Use one or two sentences.
+- A follow-up ("And in May?", "What about India?", or an answer to your question back) becomes a full question that keeps the previous measure, definition, filters, and period, changing only what the new message changes.
+- Amounts and rates over time (revenue, signups, churn, sessions, trials) need a period. If none is given, use August 2026 and put it in assumed_period. Questions about the whole user base, such as the share of users in a market, need no period.
+- A month without a year means its latest one in the data: 2026 for January to September, 2025 for October to December."""
 
 
 @dataclass
@@ -20,13 +83,25 @@ class Decision:
     ----------
     action : {"answer", "ask", "refuse"}
     question : str
-        The question to send to the engine.
+        The question for the engine, standalone.
     tables : list of str
         The tables the engine may use.
     context : str | None
-        What the thread has already settled, for follow-ups.
+        For follow-ups: the previous question and its SQL.
     text : str | None
         The reply itself, for ask and refuse.
+    output : {"number", "table", "chart", "text"}
+        How the answer should look.
+    unit : {"count", "usd", "percent", "minutes", "none"}
+        The unit of the answer's numbers.
+    assumed_period : str
+        The period the router chose when the question gave none, to say so in the reply.
+    title : str
+        A chart title.
+    follow_up : bool
+        Whether the question builds on the thread's previous turn.
+    remember : bool
+        False for greetings, which shouldn't replace the thread's last question.
     """
 
     action: Action
@@ -34,20 +109,127 @@ class Decision:
     tables: list[str] = field(default_factory=lambda: list(TABLES))
     context: str | None = None
     text: str | None = None
+    output: Output = "text"
+    unit: Unit = "none"
+    assumed_period: str = ""
+    title: str = ""
+    follow_up: bool = False
+    remember: bool = True
 
 
-def route(question: str, thread_id: str | None = None) -> Decision:
+_ready = False
+
+
+def _setup() -> None:
+    global _ready
+    if not _ready:
+        load_dotenv()
+        _ready = True
+
+
+@cache
+def system_prompt() -> str:
+    """The router's instructions, with one line per table from the semantic layer."""
+    return ROUTER_PROMPT.format(tables="\n".join(f"- {table}: {summary(table)}" for table in TABLES))
+
+
+def _call_llm(messages: list[dict]) -> str:
+    from litellm import completion
+
+    _setup()
+    response = completion(
+        model=os.environ.get("LLM_MODEL", DEFAULT_MODEL),
+        messages=messages,
+        temperature=0,
+        max_tokens=300,
+        response_format={"type": "json_object"},
+        timeout=20,
+    )
+    return response.choices[0].message.content
+
+
+def warm_up() -> None:
+    """Make one tiny LLM call: the first call in a process takes about 2 seconds longer."""
+    from litellm import completion
+
+    _setup()
+    system_prompt()
+    completion(
+        model=os.environ.get("LLM_MODEL", DEFAULT_MODEL),
+        messages=[{"role": "user", "content": "Reply with ok."}],
+        max_tokens=1,
+        timeout=20,
+    )
+
+
+def _messages(question: str, previous: Turn | None) -> list[dict]:
+    content = f"New message: {question}"
+    if previous is not None:
+        reply = previous.reply[:MAX_PREVIOUS_REPLY]
+        content = f"Previous turn in this thread:\nQuestion: {previous.question}\nBot: {reply}\n\n{content}"
+    return [{"role": "system", "content": system_prompt()}, {"role": "user", "content": content}]
+
+
+def follow_up_context(previous: Turn) -> str:
+    """What the engine needs to keep a follow-up on the previous answer's definition."""
+    lines = [f'This follows an earlier question in the same thread: "{previous.question}"']
+    if previous.sql:
+        lines.append(f"Its SQL was:\n{previous.sql}")
+    lines.append("Keep the same definition and filters, and change only what the new question changes.")
+    return "\n".join(lines)
+
+
+def _pick_tables(names) -> list[str]:
+    picked = {name for name in names or [] if name in TABLES} if isinstance(names, list) else set()
+    if not picked:
+        return list(TABLES)
+    if {"payments", "users"} <= picked:
+        picked.add("subscriptions")
+    return [table for table in TABLES if table in picked]
+
+
+def _parse(raw: str, question: str) -> Decision:
+    data = json.loads(raw)
+    action = data.get("action") if data.get("action") in ("answer", "ask", "refuse") else "answer"
+    reply = str(data.get("reply") or "").strip()
+    if action == "ask":
+        return Decision("ask", question, text=reply or ASK_TEXT)
+    if action == "refuse":
+        return Decision("refuse", question, text=reply or REFUSE_TEXT)
+    return Decision(
+        action="answer",
+        question=str(data.get("question") or "").strip() or question,
+        tables=_pick_tables(data.get("tables")),
+        output=data.get("output") if data.get("output") in OUTPUTS else "text",
+        unit=data.get("unit") if data.get("unit") in UNITS else "none",
+        assumed_period=str(data.get("assumed_period") or "").strip(),
+        title=str(data.get("title") or "").strip(),
+        follow_up=data.get("follow_up") is True,
+    )
+
+
+def route(question: str, previous: Turn | None = None) -> Decision:
     """Route a clean question.
 
     Parameters
     ----------
     question : str
-        The question with mentions removed.
-    thread_id : str | None
-        The thread key, used by thread memory from round 2.
+        The question with mentions removed, already past the input guardrails.
+    previous : Turn | None
+        The thread's last turn, from thread memory.
 
     Returns
     -------
     Decision
     """
-    return Decision(action="answer", question=question)
+    if GREETING.match(question):
+        text = THANKS_TEXT if THANKS.search(question) else HELLO_TEXT
+        return Decision("ask", question, text=text, remember=False)
+    try:
+        decision = _parse(_call_llm(_messages(question, previous)), question)
+    except Exception as exc:  # noqa: BLE001 - the guardrails already ran, so answer as asked
+        logger.warning("Router failed with %s; answering the question as asked", type(exc).__name__)
+        return Decision("answer", question)
+    if decision.follow_up and previous is not None and previous.route == "answer":
+        decision.context = follow_up_context(previous)
+    return decision
