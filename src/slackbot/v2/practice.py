@@ -2,13 +2,15 @@
 
 Each question that reaches the router or the engine calls OpenAI and the
 database, so it costs money and takes seconds. Run from the repo root
-(charts land in ``exports/charts/``):
+(charts land in ``exports/charts/``, and every question is recorded in
+``logs/v2_questions.jsonl``):
 
-    poetry run python -m slackbot.v2.practice hello 13 12 10 8 11 1 2 9
+    poetry run python -m slackbot.v2.practice 8 11 "8+can you reformat that" 8+sql 2 9
 
-Numbers pick practice questions; anything else is asked as typed. The bot
-warms up first, as the Slack app does, and each answer logs its seconds per
-stage. Questions 8 and 11 share a thread, so 11 is asked as 8's follow-up.
+Numbers pick practice questions; ``N+text`` asks ``text`` in question N's
+thread; anything else is asked as typed. The bot warms up first, as the
+Slack app does, and each answer logs its seconds per stage. Questions 8
+and 11 share a thread, so 11 is asked as 8's follow-up.
 """
 
 import logging
@@ -46,9 +48,13 @@ def main(args: list[str]) -> None:
 
     print(f"Warm-up: {bot.warm_up():.1f} s")
     for arg in args:
-        number = int(arg) if arg.isdigit() else None
-        question = QUESTIONS[number] if number else arg
-        thread_id = SAME_THREAD.get(number, f"practice:{arg}")
+        number, _, typed = arg.partition("+")
+        if number.isdigit() and typed:
+            question, thread_id = typed, SAME_THREAD.get(int(number), f"practice:{number}")
+        elif arg.isdigit():
+            question, thread_id = QUESTIONS[int(arg)], SAME_THREAD.get(int(arg), f"practice:{arg}")
+        else:
+            question, thread_id = arg, f"practice:{arg}"
         started = time.monotonic()
         reply = bot.answer(question, thread_id=thread_id, user_id="practice")
         seconds = time.monotonic() - started

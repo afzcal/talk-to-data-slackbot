@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 MAX_FEEDBACK_CHARS = 1500
 NEXT_LAYOUT = {"plain": "list", "table": "list", "list": "table", "chart": "table"}
-SQL_BREAKS = re.compile(r"\s+(?=(?:FROM|WHERE|GROUP BY|ORDER BY|HAVING|LIMIT|(?:LEFT |RIGHT |INNER |FULL )?JOIN|UNION)\b)")
+SQL_BREAKS = re.compile(r"[ \t]+(?=(?:FROM|WHERE|GROUP BY|ORDER BY|HAVING|LIMIT|(?:LEFT |RIGHT |INNER |FULL )?JOIN|UNION)\b)")
 NO_ANSWER_YET_TEXT = (
     "There's no answer of mine in this thread yet. Ask me a question about Beam's data first, "
     "for example: “What was our total revenue in August 2026?”"
@@ -85,6 +85,25 @@ def warm_up() -> float:
     return seconds
 
 
+def pretty_sql(sql: str) -> str:
+    """Lay a query out for reading: one clause and one selected column per line, outside brackets only.
+
+    Only whitespace changes, so a WHERE inside ``FILTER (...)`` stays where it is.
+    """
+    text, out, depth, i = sql.strip(), [], 0, 0
+    while i < len(text):
+        char = text[i]
+        depth += (char == "(") - (char == ")")
+        clause = SQL_BREAKS.match(text, i) if depth == 0 else None
+        if clause:
+            out.append("\n")
+            i = clause.end()
+            continue
+        out.append(",\n " if char == "," and depth == 0 else char)
+        i += 1
+    return "".join(out)
+
+
 def _plain(text: str, route: str) -> BotReply:
     return BotReply(text=text, route=route, sql=None, chart_path=None)
 
@@ -96,7 +115,7 @@ def _show_sql(thread_id: str | None) -> BotReply:
     if not sql:
         return _plain(NO_ANSWER_YET_TEXT, "ask")
     source = f" ({last.result.source})" if last else ""
-    text = f"Here's the query behind my last answer in this thread{source}:\n```\n{SQL_BREAKS.sub(chr(10), sql.strip())}\n```"
+    text = f"Here's the query behind my last answer in this thread{source}:\n```\n{pretty_sql(sql)}\n```"
     return BotReply(text=text, route="answer", sql=sql, chart_path=None)
 
 

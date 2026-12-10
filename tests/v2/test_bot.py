@@ -204,6 +204,22 @@ def test_sql_shows_the_query_behind_the_last_answer_without_router_or_engine(mon
     )
 
 
+def test_a_long_select_list_is_shown_one_column_per_line():
+    sql = (
+        "SELECT CAST(COUNT(*) FILTER (WHERE a >= '2026-04-01' AND a < '2026-05-01') AS NUMERIC) / COUNT(*) AS churn_rate, "
+        "COUNT(*) AS active_subscriptions FROM subscriptions WHERE plan IN ('monthly', 'annual') GROUP BY 1 ORDER BY 1"
+    )
+    assert bot.pretty_sql(sql).splitlines() == [
+        "SELECT CAST(COUNT(*) FILTER (WHERE a >= '2026-04-01' AND a < '2026-05-01') AS NUMERIC) / COUNT(*) AS churn_rate,",
+        "  COUNT(*) AS active_subscriptions",
+        "FROM subscriptions",
+        "WHERE plan IN ('monthly', 'annual')",
+        "GROUP BY 1",
+        "ORDER BY 1",
+    ]
+    assert bot.pretty_sql("SELECT a FROM t;\n\nSELECT b FROM u") == "SELECT a\nFROM t;\n\nSELECT b\nFROM u"
+
+
 def test_sql_after_a_restart_comes_from_the_thread_state_and_without_an_answer_says_so(monkeypatch):
     Fakes(monkeypatch)
     assert bot.answer("show me the sql", thread_id="C1:9") == {
