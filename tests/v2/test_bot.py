@@ -54,7 +54,9 @@ def test_an_answer_goes_through_router_engine_and_formatter(monkeypatch):
     monkeypatch.setattr(engine, "run_question", fake_engine)
     reply = bot.answer("<@U0BOT> What was churn in April 2026?", thread_id="C1:1", user_id="U42")
     assert routed == [("What was churn in April 2026?", None)]
-    assert asked == [EngineRequest(CHURN.question, CHURN.definition, "April 2026", "number")]
+    assert asked == [
+        EngineRequest(CHURN.question, "churn_rate", CHURN.definition, "April 2026", ("paid plans",), "number")
+    ]
     assert reply == {
         "text": "*4.02%*\n_churn_rate · April 2026 · paid plans_",
         "route": "answer",

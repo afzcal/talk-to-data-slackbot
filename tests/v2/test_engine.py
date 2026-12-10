@@ -36,8 +36,10 @@ FAKE_ENV = {
 }
 CHURN = EngineRequest(
     question="What was the monthly churn rate for paid plans in April 2026?",
+    metric="churn_rate",
     definition="Paid subscriptions ending in the month over paid subscriptions active in it.",
     period="April 2026",
+    filters=("paid plans",),
 )
 
 
@@ -185,15 +187,30 @@ def test_the_retry_can_succeed(fresh_engine):
 def test_the_prompt_carries_the_question_terms_and_sql_rules():
     prompt = build_prompt(CHURN)
     assert prompt.startswith(CHURN.question)
+    assert "Metric: churn_rate" in prompt
     assert f"Definition: {CHURN.definition}" in prompt
     assert "Period: April 2026" in prompt
+    assert "Filters: paid plans" in prompt
     for rule in ("DATE_TRUNC('month'", "never TO_CHAR", "< the first day of the next", "CAST(", "no ROUND", "--"):
         assert rule in prompt
     assert "ratio between 0 and 1" in prompt
+    assert "FILTER (WHERE" in prompt and "code only" in prompt
+
+
+def test_a_follow_up_carries_its_terms_even_when_the_question_is_not_rewritten():
+    prompt = build_prompt(EngineRequest("And in May?", "churn_rate", CHURN.definition, "May 2026", ("paid plans",)))
+    assert prompt.splitlines()[:5] == [
+        "And in May?",
+        "Metric: churn_rate",
+        f"Definition: {CHURN.definition}",
+        "Period: May 2026",
+        "Filters: paid plans",
+    ]
 
 
 def test_the_prompt_skips_missing_terms():
     prompt = build_prompt(EngineRequest(question="How many users signed up in 2024?"))
+    assert "Metric:" not in prompt and "Filters:" not in prompt
     assert "Definition:" not in prompt and "Period:" not in prompt
 
 

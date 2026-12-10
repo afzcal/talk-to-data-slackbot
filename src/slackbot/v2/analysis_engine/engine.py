@@ -20,7 +20,9 @@ Write Postgres SQL for execute_sql_query that follows these rules:
 last day: the date columns are timestamps.
 - CAST(x AS NUMERIC) before dividing.
 - Return raw values: no ROUND and no multiplying by 100 in SQL. Return a rate or share as a ratio between 0 and 1.
-- No -- comments."""
+- No -- comments.
+- Keep it to one compact query: prefer COUNT(*) FILTER (WHERE ...) to CTEs.
+Keep the Python short (run the query, then set result) and reply with the code only."""
 
 RESULT_RULES = {
     "number": 'Set result to {"type": "number", "value": ...} with the raw value as a Python int or float, '
@@ -40,18 +42,20 @@ class EngineRequest:
     Attributes
     ----------
     question : str
-        A standalone question.
-    definition : str
-        The metric's definition, if the router settled one.
-    period : str
-        The period, if settled.
+        The question, rewritten by the router when it needed it.
+    metric, definition, period : str
+        The terms the router settled, if any.
+    filters : tuple of str
+        Filters to apply.
     shape : str
         number, table, or chart.
     """
 
     question: str
+    metric: str = ""
     definition: str = ""
     period: str = ""
+    filters: tuple[str, ...] = ()
     shape: str = "number"
 
 
@@ -78,16 +82,22 @@ class EngineResult:
 
 
 def build_prompt(request: EngineRequest) -> str:
-    """Write the question PandasAI gets: the terms, the SQL rules, and the result format.
+    """Write the question PandasAI gets: the settled terms, the SQL rules, and the result format.
 
-    PandasAI puts this text in its first prompt and in its retry prompt, so
-    the rules reach every PandasAI call.
+    The terms go in as their own lines, so a follow-up such as "And in May?"
+    is complete even when the router didn't rewrite it. PandasAI puts this
+    text in its first prompt and in its retry prompt, so the rules reach
+    every PandasAI call.
     """
     lines = [request.question]
-    if request.definition:
-        lines.append(f"Definition: {request.definition}")
-    if request.period:
-        lines.append(f"Period: {request.period}")
+    for label, value in (
+        ("Metric", request.metric),
+        ("Definition", request.definition),
+        ("Period", request.period),
+        ("Filters", ", ".join(request.filters)),
+    ):
+        if value:
+            lines.append(f"{label}: {value}")
     result_rule = RESULT_RULES.get(request.shape, RESULT_RULES["number"])
     return "\n".join(lines) + f"\n\n{SQL_RULES}\n{result_rule}"
 

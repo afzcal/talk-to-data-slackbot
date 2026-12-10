@@ -92,7 +92,9 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
     logger.info("Engine question: %s [%s]", decision.question, decision.period or "no period")
 
     with stages.stage("engine"):
-        request = EngineRequest(decision.question, decision.definition, decision.period, decision.shape)
+        request = EngineRequest(
+            decision.question, decision.metric, decision.definition, decision.period, decision.filters, decision.shape
+        )
         result = engine.run_question(request)
     with stages.stage("response"):
         reply = format_reply(result, decision)
