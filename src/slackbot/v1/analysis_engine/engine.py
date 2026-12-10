@@ -81,6 +81,27 @@ class EngineResult:
     code: str | None = None
 
 
+EMPTY_HINT = "The answer came back empty (no rows or no value). Check the filters, joins, and date bounds."
+
+
+class EmptyResultError(ValueError):
+    """PandasAI's code ran but returned nothing; worth the one retry."""
+
+
+def is_empty(value: Any) -> bool:
+    """True for no value: None, NaN, a blank string, or a DataFrame or Series with no rows."""
+    if value is None:
+        return True
+    if isinstance(value, (pd.DataFrame, pd.Series)):
+        return value.empty
+    if isinstance(value, str):
+        return not value.strip()
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
 class _RecordingAgent(Agent):
     """A PandasAI Agent that keeps the SQL its code runs and retries at most once."""
 
@@ -97,17 +118,21 @@ class _RecordingAgent(Agent):
         return self._response_parser.parse(self.execute_code(code), code)
 
     def ask(self, query: str, output_type: str | None = None):
-        """Like ``Agent.chat``, with exactly one more attempt after an error.
+        """Like ``Agent.chat``, with exactly one more attempt after an error or an empty answer.
 
         The failed code and its error go back to the LLM, as in PandasAI's own retries,
-        which can otherwise make several more LLM calls.
+        which can otherwise make several more LLM calls. A second empty answer is
+        returned as it is, for the output checks.
         """
         self.start_new_conversation()
         self._state.output_type = output_type
         self._state.assign_prompt_id()
         try:
-            return self._run(self.generate_code(query))
-        except Exception as exc:  # noqa: BLE001 - any error gets the one retry
+            response = self._run(self.generate_code(query))
+            if not isinstance(response, ChartResponse) and is_empty(response.value):
+                raise EmptyResultError(EMPTY_HINT)
+            return response
+        except Exception as exc:  # noqa: BLE001 - any error, or an empty answer, gets the one retry
             logger.info("PandasAI attempt failed with %s; retrying once", type(exc).__name__)
             code = self._regenerate_code_after_error(self._state.last_code_generated, exc)
         return self._run(code)

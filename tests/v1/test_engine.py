@@ -207,3 +207,32 @@ def test_warm_up_connects_and_loads_samples_and_counts(monkeypatch):
     engine.warm_up()
     assert calls[:2] == [("configure",), ("connect",)]
     assert {c for c in calls[2:]} == {(kind, t) for t in TABLES for kind in ("head", "count")}
+
+
+EMPTY_ROWS = 'df = execute_sql_query("SELECT country FROM users WHERE 1 = 0")\nresult = {"type": "dataframe", "value": df}'
+
+
+def test_an_empty_answer_uses_the_one_retry_with_a_hint(local_users):
+    llm = local_users(EMPTY_ROWS, COUNT_USERS)
+    result = engine.run("How many users are there?", ["users"])
+    assert result.kind == "number"
+    assert result.value == 3
+    assert len(llm.prompts) == 2
+    assert "came back empty" in llm.prompts[1]
+
+
+def test_a_second_empty_answer_is_returned_without_a_third_call(local_users):
+    llm = local_users(EMPTY_ROWS, EMPTY_ROWS, COUNT_USERS)
+    result = engine.run("How many users are there?", ["users"])
+    assert result.kind == "dataframe"
+    assert result.value.empty
+    assert len(llm.prompts) == 2
+
+
+@pytest.mark.parametrize(
+    "value, empty",
+    [(None, True), (float("nan"), True), ("  ", True), (pd.DataFrame(), True), (0, False), ("Web", False),
+     (pd.DataFrame({"a": [1]}), False)],
+)
+def test_is_empty(value, empty):
+    assert engine.is_empty(value) is empty
