@@ -8,9 +8,11 @@ headers come from the writer; the output checks run first.
 """
 
 import calendar
+import math
 import numbers
 import re
 from dataclasses import dataclass
+from itertools import permutations
 
 import pandas as pd
 
@@ -179,6 +181,32 @@ def _bullets(shown: pd.DataFrame, headers: list[str]) -> str:
     return "\n".join(lines)
 
 
+def rate_counts(result: EngineResult, unit: str) -> tuple[int, int] | None:
+    """A single rate's top and bottom counts, from the row its last query returned, or None.
+
+    Columns named numerator and denominator come first; otherwise the two whole-number
+    columns whose ratio is the answer.
+    """
+    rows = result.rows
+    if unit != "percent" or result.kind != "number" or not isinstance(rows, pd.DataFrame) or len(rows) != 1:
+        return None
+    counts = {}
+    for column in rows.columns:
+        try:
+            number = float(rows[column].iloc[0])
+        except (TypeError, ValueError):
+            continue
+        if not pd.api.types.is_bool_dtype(rows[column]) and number >= 0 and number.is_integer():
+            counts[str(column).lower()] = int(number)
+    if counts.get("denominator") and "numerator" in counts:
+        return counts["numerator"], counts["denominator"]
+    value = float(result.value)
+    for (_, top), (_, bottom) in permutations(counts.items(), 2):
+        if 0 < bottom and top <= bottom and any(math.isclose(top / bottom, v, rel_tol=1e-6) for v in (value, value / 100)):
+            return top, bottom
+    return None
+
+
 def _period_note(decision: Decision) -> str | None:
     if not decision.assumed_period:
         return None
@@ -220,7 +248,7 @@ def format_reply(
     if result.kind == "number":
         scaled = bool(TIMES_100.search(f"{result.sql or ''}\n{result.code or ''}"))
         value = format_value(result.value, unit, already_percent=scaled)
-        wording = wording or write(decision.question, result.sql, value=value)
+        wording = wording or write(decision.question, result.sql, value=value, counts=rate_counts(result, unit))
         body = wording.sentence
     elif result.kind == "string":
         wording = wording or write(decision.question, result.sql, text=str(result.value))
@@ -251,6 +279,6 @@ def format_reply(
         rows = _bullets(shown, headers) if shape == "list" else _table(shown, headers, len(df))
         body = f"{wording.sentence}\n{rows}"
 
-    lines = [body, f"_{wording.definition or fallback_definition(result.sql)}_"]
+    lines = [body, f"_{wording.calculation or wording.definition or fallback_definition(result.sql)}_"]
     lines += [note for note in (_period_note(decision), *notes) if note]
     return Formatted(BotReply(text="\n".join(lines), route="answer", sql=result.sql, chart_path=chart_path), wording)

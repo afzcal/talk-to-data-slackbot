@@ -29,7 +29,7 @@ def writes(monkeypatch):
 
     def use(sentence="Revenue in May 2025 was {value}.", definition="Revenue is cash collected in May 2025.",
             headers=None):
-        def fake_write(question, sql, value=None, text=None, table=None, columns=None):
+        def fake_write(question, sql, value=None, text=None, table=None, columns=None, counts=None):
             calls.append({"question": question, "value": value, "text": text, "table": table, "columns": columns})
             line = sentence.replace("{value}", value) if value is not None else sentence
             return Wording(line, definition, headers)
@@ -245,3 +245,44 @@ def test_a_numeric_month_column_is_a_month_name_not_an_amount(writes):
     text = format_reply(EngineResult("dataframe", df, None), decision(output="table", unit="usd")).reply["text"]
     assert "\nJuly " in text and "\nAugust " in text
     assert "$7" not in text
+
+
+@pytest.fixture
+def writes_counts(monkeypatch):
+    calls = []
+
+    def fake_write(question, sql, value=None, text=None, table=None, columns=None, counts=None):
+        calls.append(counts)
+        calculation = f"{counts[0]:,} of {counts[1]:,}. Bottom and top described." if counts else ""
+        return Wording(f"It was {value}.", "The definition.", None, calculation)
+
+    monkeypatch.setattr(formatter, "write", fake_write)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pd.DataFrame({"numerator": [27], "denominator": [4561]}),
+        pd.DataFrame({"ended": [27], "active": [4561], "churn_rate": [27 / 4561]}),
+    ],
+)
+def test_a_rate_shows_its_top_and_bottom_counts_in_place_of_the_definition(writes_counts, rows):
+    result = EngineResult("number", 27 / 4561, "SELECT ...", rows=rows)
+    text = format_reply(result, decision(unit="percent")).reply["text"]
+    assert writes_counts == [(27, 4561)]
+    assert text == "It was 0.59%.\n_27 of 4,561. Bottom and top described._"
+
+
+def test_answers_that_are_not_rates_keep_the_definition_line(writes_counts):
+    rows = pd.DataFrame({"revenue": [52700.0], "payments": [5270]})
+    text = format_reply(EngineResult("number", 52700.0, "SELECT ...", rows=rows), decision(unit="usd")).reply["text"]
+    assert writes_counts == [None]
+    assert text.endswith("_The definition._")
+
+
+def test_a_rate_without_counts_in_its_rows_keeps_the_definition_line(writes_counts):
+    rows = pd.DataFrame({"share": [0.2002]})
+    text = format_reply(EngineResult("number", 0.2002, "SELECT ...", rows=rows), decision(unit="percent")).reply["text"]
+    assert writes_counts == [None]
+    assert text.endswith("_The definition._")

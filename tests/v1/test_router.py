@@ -212,3 +212,32 @@ def test_a_new_question_that_mentions_a_shape_goes_to_the_llm(llm, message):
     decision = route(message, previous=APRIL)
     assert decision.action == "answer"
     assert len(calls) == 1
+
+
+def test_the_router_answers_defined_measures_instead_of_asking_how_to_define_them():
+    prompt = router.system_prompt()
+    assert "never ask how to define" in prompt
+
+
+@pytest.mark.parametrize("given, kept", [("2025-01-01", "2025-01-01"), ("soon", ""), (None, "")])
+def test_the_router_keeps_the_end_of_the_period_asked_about(llm, given, kept):
+    llm({"action": "answer", "question": "How many trials started in 2024?", "tables": ["trials"], "period_end": given})
+    assert route("How many trials started in 2024?").period_end == kept
+    assert "period_end" in router.system_prompt()
+
+
+@pytest.mark.parametrize(
+    "tables, period_end, text",
+    [
+        (["trials"], "2025-01-01", "Trials data starts in August 2026."),
+        (["users", "trials"], "2026-07-01", "Trials data starts in August 2026."),
+        (["trials"], "2026-08-01", "Trials data starts in August 2026."),
+        (["users"], "2022-01-01", "Users data starts in January 2022."),
+        (["trials"], "2026-09-01", None),
+        (["payments", "subscriptions"], "2024-01-01", None),
+        (["trials"], "", None),
+    ],
+)
+def test_a_period_that_ends_before_a_tables_data_starts_gets_the_data_start(tables, period_end, text):
+    decision = Decision("answer", "q", tables=tables, period_end=period_end)
+    assert router.before_data(decision) == text

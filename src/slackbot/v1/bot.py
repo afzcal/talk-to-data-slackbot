@@ -127,6 +127,11 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
         turn = Turn(question, decision.text, decision.action) if decision.remember else None
         return _finish(_reply(decision.text, decision.action), turn, thread_id, started, timings, record)
 
+    before = router.before_data(decision)
+    if before is not None:
+        reply = _reply(before, "answer")
+        return _finish(reply, Turn(decision.question, before, "answer"), thread_id, started, timings, record)
+
     standalone_key = f"s:{normalize(decision.question)}|{decision.output}"
     hit = _cache.get(standalone_key)
     if hit is not None:

@@ -20,7 +20,8 @@ def test_an_error_says_it_failed_and_suggests_rewording():
 def test_an_empty_answer_says_no_data_was_found(value):
     kind = "dataframe" if isinstance(value, pd.DataFrame) else "number"
     problem = check(EngineResult(kind, value, "SELECT 1"))
-    assert (problem.route, problem.text) == ("error", EMPTY_TEXT)
+    assert (problem.route, problem.text) == ("answer", EMPTY_TEXT)
+    assert EMPTY_TEXT.startswith("None found")
 
 
 @pytest.mark.parametrize("column", ["user_id", "USER_ID", "subscription_id", "id"])
