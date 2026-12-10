@@ -182,6 +182,20 @@ def test_a_rewritten_follow_up_that_reads_exactly_like_a_verified_question_gets_
     assert route("how many users signed up in 2024", complete=asked).verified_id == "signups_2024"
 
 
+def test_a_verified_match_takes_its_metric_from_the_verified_question():
+    # Real run, 2026-12-10: the model named the metric after the id ("signups_by_device"), which has no definition.
+    llm = FakeLLM({"action": "answer", "metric": "signups_by_device", "verified_id": "signups_by_device", "unit": "count"})
+    decision = route("Which device type do most users sign up on?", complete=llm)
+    assert (decision.metric, decision.label, decision.definition) == ("signups", "signups", router.METRICS["signups"].definition)
+    assert decision.period == "all users through 24 September 2026"
+    stated = FakeLLM({"action": "answer", "verified_id": "signups_2024", "period": "2024", "period_start": "2024-01-01"})
+    assert route("How many users signed up in 2024?", complete=stated).period == "2024"
+
+
+def test_every_verified_question_has_a_listed_metric():
+    assert {item.metric for item in router.load_verified()} <= set(router.METRICS)
+
+
 def test_the_bots_pending_clarifying_question_goes_into_the_prompt():
     llm = FakeLLM({"action": "answer", "metric": "revenue"})
     route("revenue, last three months", None, complete=llm, pending="Do you mean revenue or churn rate?")

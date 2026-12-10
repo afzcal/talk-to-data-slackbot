@@ -324,21 +324,19 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
     if action == "reformat":
         layout = _text(data, "layout").lower()
         return Decision("reformat", question, layout=layout if layout in LAYOUTS else "any", tokens=tokens)
-    metric = _text(data, "metric")
-    listed = METRICS.get(metric)
     standalone = _text(data, "question") or question
-    verified_id = _text(data, "verified_id")
-    if not by_id(verified_id):
-        # The model sometimes leaves the id out for a follow-up it rewrote word for word into a checked question.
-        same_words = match(standalone)
-        verified_id = same_words.id if same_words else ""
+    # The model sometimes leaves the id out for a follow-up it rewrote word for word into a checked question.
+    checked = by_id(_text(data, "verified_id")) or match(standalone)
+    # A checked question knows its own metric; the model has named the metric after the id instead.
+    metric = checked.metric if checked else _text(data, "metric")
+    listed = METRICS.get(metric)
     return Decision(
         "answer",
         standalone,
         metric=metric,
         label=listed.label if listed else _text(data, "label") or metric.replace("_", " "),
         definition=listed.definition if listed else _text(data, "definition"),
-        period=_text(data, "period"),
+        period=_text(data, "period") or (checked.period if checked else ""),
         period_start=_date(data, "period_start"),
         period_end=_date(data, "period_end"),
         filters=_filters(data.get("filters")),
@@ -346,7 +344,7 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
         shape=data.get("shape") if data.get("shape") in SHAPES else "number",
         chart_title=_text(data, "chart_title"),
         y_label=_text(data, "y_label"),
-        verified_id=verified_id,
+        verified_id=checked.id if checked else "",
         tokens=tokens,
     )
 
