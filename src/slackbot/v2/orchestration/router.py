@@ -319,7 +319,8 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
         return Decision("reformat", question, layout=layout if layout in LAYOUTS else "any", tokens=tokens)
     standalone = _text(data, "question") or question
     # Only a question worded like a checked one gets its query. The model doesn't pick one: it matched near misses.
-    checked = match(standalone)
+    # The message as typed comes first, because the model sometimes rewrites one that is already worded that way.
+    checked = match(question) or match(standalone)
     # A checked question knows its own metric, whatever the model called it.
     metric = checked.metric if checked else _text(data, "metric")
     listed = METRICS.get(metric)

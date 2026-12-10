@@ -184,6 +184,13 @@ def test_the_exact_wording_of_a_verified_question_matches_whatever_its_case_and_
     assert route("HOW MANY USERS SIGNED UP, IN EACH MARKET, IN 2025?!", complete=asked).verified_id == "signups_by_country_2025"
 
 
+def test_the_exact_wording_matches_even_when_the_router_rephrases_the_question():
+    # Real check, 2026-12-10: the model rewrote a question already worded like a verified one, and named no metric or period.
+    llm = FakeLLM({"action": "answer", "question": "What is the revenue by plan for 2025?", "unit": "usd", "shape": "table"})
+    decision = route("How much revenue did each plan bring in during 2025?", complete=llm)
+    assert (decision.verified_id, decision.metric, decision.period) == ("revenue_by_plan_2025", "revenue", "2025")
+
+
 def test_a_follow_up_rewritten_word_for_word_into_a_verified_question_matches():
     llm = FakeLLM({"action": "answer", "question": "What was the monthly churn rate for paid plans in May 2026?", "metric": "churn_rate"})
     assert route("And in May?", APRIL, complete=llm).verified_id == "churn_rate_2026_05"
