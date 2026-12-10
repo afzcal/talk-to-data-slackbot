@@ -62,3 +62,37 @@ def test_code_that_reaches_outside_the_data_is_refused_with_the_reason_and_the_r
     assert found in message
     assert "Only pandas, numpy, and datetime may be imported" in message and "execute_sql_query" in message
     assert "\n" not in message
+
+
+@pytest.mark.parametrize(
+    "code, found",
+    [
+        # The owner's two checks, 2026-12-10: os reached through modules that already imported it, with no import.
+        ("import pandas as pd\nresult = {'type': 'string', 'value': str(pd.io.common.os.environ)}", "it reaches os"),
+        ("import numpy as np\nx = np.os", "it reaches os"),
+        ("import matplotlib\nx = plt.sys.modules", "it imports matplotlib"),
+        ("x = plt.sys.modules", "it reaches sys"),
+        ("from pandas.io.common import os", "it reaches os"),
+        ("import pandas.io.common.os", "it reaches os"),
+        ("import numpy as subprocess", "it reaches subprocess"),
+        ("def f(socket):\n    return socket", "it reaches socket"),
+        ("x = pd.io.common.shutil", "it reaches shutil"),
+        ("x = pd.compat.importlib", "it reaches importlib"),
+        ("x = builtins.open", "it reaches builtins"),
+        ("x = pd.io.common.pathlib.Path('.env').read_text()", "it reaches pathlib"),
+    ],
+)
+def test_code_that_reaches_a_system_module_by_any_path_is_refused(code, found):
+    with pytest.raises(UnsafeCode) as refused:
+        check(code)
+    assert found in str(refused.value)
+
+
+def test_a_normal_pandas_query_with_system_words_in_its_sql_and_columns_still_passes():
+    check(
+        'import pandas as pd\n'
+        'df = execute_sql_query("SELECT device_type AS os, COUNT(*) AS users FROM users WHERE device_type = \'iOS\' GROUP BY 1")\n'
+        'df = df.rename(columns={"os": "device"})\n'
+        'df["share"] = df["users"] / df["users"].sum()\n'
+        'result = {"type": "dataframe", "value": df.sort_values("users", ascending=False)}'
+    )

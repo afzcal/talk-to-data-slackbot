@@ -43,6 +43,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
     - The engine's allowlist has no proxy or certificate variables.
     - The period check doesn't read `TO_CHAR`, `EXTRACT(YEAR ...) IN (...)`, or `CURRENT_DATE`, and it now fails `<=` or `BETWEEN` up to a period's last day on a plain column; each costs a retry.
     - `periods.py` imports sqlglot, which PandasAI installs; `pyproject.toml` (a shared file) doesn't list it.
+  - [x] 10. **C1c follow-up, the owner's check (14:56 ET, Claude Opus 5.5):** `code_check` also refuses os, sys, subprocess, socket, shutil, importlib, builtins, and pathlib as a name, an attribute, an import's part or alias, or a parameter, after the earlier rules so their messages stay; the owner's two cases (`pd.io.common.os.environ`, `np.os`) and ten more are refused, a normal query using `os` only inside its SQL passes; still open: `pd.compat._optional.import_optional_dependency("o" + "s")` loads `os` from a string (checked offline). 580 tests pass; no real runs.
 - Left alone on purpose: the review's Minor items 2 to 8 and its Recommendations for the owner.
 - Last commit: see `git log`; this file is committed with each step.
 - Uncommitted changes: none. `.scratch/` (outside git) holds probes and the real-run outputs.

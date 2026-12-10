@@ -337,6 +337,7 @@ Claude Fable 5.2 built steps 1 to 5 (C1, I1, and I2 with Minor 1), and Claude Op
 | I4 | A trial word takes a question out of "plan changes" (`exempt` in `out_of_scope.yaml`), and a "which users" question passes when it compares named groups ("Which users churn more, monthly or annual?"). Requests for the people themselves are still refused. | `25b2437` | Opus 5.5 |
 | I2, follow-up | A route with neither a metric nor a period is asked only when the model wrote a clarifying reply; otherwise the message goes on as typed, with the thread's terms, as when the router fails. The engine still never gets the model's own clarifying question. | `b20446d` | Opus 5.5 |
 | I3, follow-up | With no axis label from the router, the value axis is named for the measure ("Revenue"), not for the first series ("Annual"). | `7693231` | Opus 5.5 |
+| C1c, follow-up (owner's check) | The code check also refuses os, sys, subprocess, socket, shutil, importlib, builtins, and pathlib named anywhere: as a name, an attribute (`pd.io.common.os`, `np.os`), an import's part or alias, or a parameter. Normal query code passes. | see `git log` | Opus 5.5 |
 
 The I2 follow-up reverses part of step 5. The first real runs showed the router model answering two clear questions with an action the prompt doesn't name (`"action": "question"`) and no metric or period. Step 5 turned both into the generic "Could you say a bit more ... which metric and which period?", though one message had named both. The review offered either the router's fallback or a question; step 5 took the question, and the follow-up takes the fallback.
 
@@ -360,7 +361,7 @@ All six were run through the practice tool, outside Slack. The outputs are in `.
 
 ### Still open
 
-- **The code check is a cheap wall.** `pd.io.common.os` and `plt.sys` reach `os` and `sys` with no import and no double-underscore name. Closing that takes the sandbox the design defers.
+- **The code check is a cheap wall.** Since the owner's check it refuses `pd.io.common.os` and `np.os`, but a module can still be loaded from a string: `pd.compat._optional.import_optional_dependency("o" + "s")` passes the check and returns `os` (checked offline). Closing that takes the sandbox the design defers.
 - **The engine still runs in the repo root,** as the owner asked, so PandasAI and LiteLLM still load `.env` on import. The review also suggested a folder outside the repo and an engine-only env file.
 - **The secret search can't read a chart image** that generated code draws itself, and it goes by variable names: `LLM_MODEL` isn't searched for, and path-valued shell variables such as `GIT_ASKPASS` are.
 - **The engine's allowlist has no proxy or certificate variables.** A machine that needs them must add their names to `env.ENGINE_BASICS`.
