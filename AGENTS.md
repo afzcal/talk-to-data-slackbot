@@ -16,6 +16,7 @@ Read `PROJECT_CONTEXT.md` first for what this project is. The designs are in `do
 - Run `poetry run pytest -q` after changes and share results.
 - Confirm before installing new dependencies.
 - Never write secrets, always use environment variables (loaded from `.env`).
+- Never open, print, copy, or grep `.env`; load it only with python-dotenv inside the program.
 - Commit after each working piece, with a short imperative subject line.
 
 ## Two versions, one repo
