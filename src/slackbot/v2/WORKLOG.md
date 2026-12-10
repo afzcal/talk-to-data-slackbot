@@ -2,7 +2,7 @@
 Every builder session keeps this file current: update "Now" and the round checklist after each step, and commit the file with that step's code. Add one line to "Sessions" when you start and when you stop. If a session is cut off, the next one continues from here.
 
 ## Now
-- **Review fixes: done** (2026-12-10, 14:09 to 14:56 ET). Claude Fable 5.2 built steps 1 to 5; Claude Opus 5.5 took over at 14:38 ET and built steps 6 to 9, including two follow-ups the real runs called for (8a and 8b). Written up in `BUILD_NOTES.md` under "After review: Critical and Important fixes". Nothing is in progress or running.
+- **Review fixes: done** (2026-12-10, 14:09 to 14:52 ET). Claude Fable 5.2 built steps 1 to 5; Claude Opus 5.5 took over at 14:38 ET and built steps 6 to 9, including two follow-ups the real runs called for (8a and 8b). Written up in `BUILD_NOTES.md` under "After review: Critical and Important fixes". Nothing is in progress or running.
 - **Where things stand:**
   - Done and committed: steps 1 to 9. Each step below names its commits.
   - Next: nothing; the owner reviews. The open items are in `BUILD_NOTES.md` ("Still open" under "After review").
@@ -162,4 +162,4 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - 2026-12-10 14:09 ET, Claude Fable 5.2: started the review fixes (C1, I1, I2 with Minor 1, I3, and I4 of the review of `6031095..02a4be3`). The repo matched this log: clean tree at `02a4be3`, 436 tests passing, ruff clean.
 - 2026-12-10 14:09 to 14:36 ET, Claude Fable 5.2: built steps 1 to 5 of the review fixes (C1 in three parts, I1, and I2 with Minor 1), test first, in seven commits (`5e5dab3` to `eebefb9`). 544 tests pass (535 in `tests/v2/`), ruff is clean, and none of the 6 real `answer()` calls is used. The owner then moved the rest (I3, I4, the real runs, and the write-up) to another builder: stopped before step 6, with nothing in progress, nothing running, and a clean tree.
 - 2026-12-10 14:38 ET, Claude Opus 5.5, review fixes (continued): took over at step 6. The repo matched this log: clean tree at `00eda7c`, 544 tests passing, ruff clean.
-- 2026-12-10 14:38 to 14:56 ET, Claude Opus 5.5: built steps 6 to 9 of the review fixes (I3, I4, the 6 real `answer()` calls, two follow-ups from them, and the write-up), test first, in five commits (`829477d`, `25b2437`, `b20446d`, `7693231`, and the write-up). 567 tests pass and ruff is clean. Stopped with nothing in progress and nothing running.
+- 2026-12-10 14:38 to 14:52 ET, Claude Opus 5.5: built steps 6 to 9 of the review fixes (I3, I4, the 6 real `answer()` calls, two follow-ups from them, and the write-up), test first, in five commits (`829477d`, `25b2437`, `b20446d`, `7693231`, and the write-up). 567 tests pass and ruff is clean. Stopped with nothing in progress and nothing running.
