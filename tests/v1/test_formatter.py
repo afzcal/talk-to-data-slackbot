@@ -311,3 +311,11 @@ def test_counts_that_dont_give_the_answers_rate_are_left_out(writes_counts, rows
     text = format_reply(EngineResult("number", value, "SELECT ...", rows=rows), decision(unit="percent")).reply["text"]
     assert writes_counts == [None]
     assert text.endswith("_The definition._")
+
+
+def test_a_failed_writer_call_keeps_the_counts_and_the_period_from_the_sql():
+    sql = "SELECT COUNT(*) AS numerator FROM subscriptions WHERE end_date >= '2025-03-01' AND end_date < '2025-04-01'"
+    rows = pd.DataFrame({"numerator": [27], "denominator": [4561]})
+    text = format_reply(EngineResult("number", 27 / 4561, sql, rows=rows), decision(unit="percent")).reply["text"]
+    assert text.endswith("_27 of 4,561. Period: March 1, 2025 to March 31, 2025. "
+                         "Ask me for the SQL to see exactly what was counted._")

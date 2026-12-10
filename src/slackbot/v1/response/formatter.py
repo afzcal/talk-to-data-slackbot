@@ -282,6 +282,10 @@ def format_reply(
         rows = _bullets(shown, headers) if shape == "list" else _table(shown, headers, len(df))
         body = f"{wording.sentence}\n{rows}"
 
-    lines = [body, f"_{wording.calculation or wording.definition or fallback_definition(result.sql)}_"]
+    definition = wording.definition or fallback_definition(result.sql)
+    last = wording.calculation or definition
+    if wording.calculation and not wording.definition:
+        last = f"{wording.calculation} {definition}"
+    lines = [body, f"_{last}_"]
     lines += [note for note in (_period_note(decision), *notes) if note]
     return Formatted(BotReply(text="\n".join(lines), route="answer", sql=result.sql, chart_path=chart_path), wording)
