@@ -295,6 +295,20 @@ def test_a_wide_frame_is_charted_with_every_series_in_the_main_unit(monkeypatch)
     assert list(frame["Monthly revenue"]) == MONTHLY_2025 and list(frame["Annual revenue"]) == ANNUAL_2025
 
 
+def test_without_a_y_label_the_value_axis_is_named_for_the_measure_not_a_series(monkeypatch):
+    # The last real call, 2026-12-10: a route with no terms drew two lines with the axis labeled "Annual".
+    long = pd.DataFrame(
+        {"month": MONTHS_OF_2025.repeat(2), "plan": ["annual", "monthly"] * 12, "revenue_usd": [1.0, 2.0] * 12}
+    )
+    result = EngineResult("dataframe", long, "SELECT 7")
+    calls = []
+    monkeypatch.setattr(charts, "draw_chart", lambda *args: calls.append(args) or "/abs/c.png")
+    terms = Decision("answer", "Plot monthly revenue by plan for 2025.", shape="chart")
+    compose("Monthly leads.", present(result, terms), terms, result)
+    frame, title, y_label, unit = calls[0]
+    assert (list(frame.columns), title, y_label, unit) == (["Month", "Annual", "Monthly"], "Revenue", "Revenue", "usd")
+
+
 def test_a_long_frame_draws_one_line_per_series_for_real():
     long = pd.DataFrame(
         {

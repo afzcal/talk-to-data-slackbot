@@ -407,10 +407,12 @@ def _series_frame(shown: Shown) -> pd.DataFrame:
 def _draw(shown: Shown, decision: Decision) -> str | None:
     from slackbot.v2.response import charts
 
+    measure = shown.columns[shown.main].header
     label = decision.label[:1].upper() + decision.label[1:]
-    title = decision.chart_title or label or shown.columns[shown.main].header
+    title = decision.chart_title or label or measure
     try:
-        return charts.draw_chart(_series_frame(shown), title, decision.y_label, shown.columns[shown.main].unit)
+        # Without the router's label, the value axis is named for the measure; a series column would name one line.
+        return charts.draw_chart(_series_frame(shown), title, decision.y_label or measure, shown.columns[shown.main].unit)
     except Exception as exc:  # noqa: BLE001 - a chart that won't draw falls back to a table
         logger.warning("Chart failed: %s", type(exc).__name__)
         return None
