@@ -20,6 +20,9 @@ spec.loader.exec_module(checks)
         "There is no trial conversion rate for trials started in 2025.",
         "Beam's data does not cover ad spend.",
         "Marketing spend isn't recorded in Beam's data.",
+        "There is none for 2025.",
+        "There's no marketing data.",
+        "There are no trials in 2025.",
     ],
 )
 def test_bot_declines_pass(answer):

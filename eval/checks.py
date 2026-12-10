@@ -27,6 +27,9 @@ DECLINE_PHRASES = [
     "isn't recorded",
     "aren't recorded",
     "there is no",
+    "there is none",
+    "there's no",
+    "there are no",
 ]
 
 SCALES = {
