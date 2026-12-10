@@ -1,0 +1,54 @@
+from pathlib import Path
+
+import pytest
+
+from slackbot.v1.analysis_engine import semantic_layer
+from slackbot.v1.analysis_engine.semantic_layer import (
+    TABLES,
+    build_schema,
+    connection_from_env,
+    load_table,
+)
+
+FAKE_CONNECTION = {"host": "127.0.0.1", "port": 1, "database": "beam", "user": "reader", "password": "not-a-secret"}
+
+
+def test_tables_match_semantic_layer_files():
+    files = {p.stem for p in semantic_layer.SEMANTIC_LAYER_DIR.glob("*.yaml")}
+    assert set(TABLES) == files
+
+
+def test_connection_from_env_reads_db_variables(monkeypatch):
+    for name, value in {"DB_HOST": "h", "DB_PORT": "5432", "DB_NAME": "d", "DB_USER": "u", "DB_PASS": "p"}.items():
+        monkeypatch.setenv(name, value)
+    assert connection_from_env() == {"host": "h", "port": 5432, "database": "d", "user": "u", "password": "p"}
+
+
+def test_build_schema_adds_connection_and_keeps_rules():
+    schema = build_schema("subscriptions", FAKE_CONNECTION)
+    assert schema.name == "subscriptions"
+    assert schema.source.type == "postgres"
+    assert schema.source.table == "subscriptions"
+    assert schema.source.connection.port == 1
+    assert "Churn is always read from end_date" in schema.description
+    assert [c.name for c in schema.columns][:2] == ["subscription_id", "user_id"]
+
+
+def test_build_schema_does_not_change_the_yaml_on_disk():
+    before = (semantic_layer.SEMANTIC_LAYER_DIR / "users.yaml").read_text()
+    build_schema("users", FAKE_CONNECTION)
+    assert (semantic_layer.SEMANTIC_LAYER_DIR / "users.yaml").read_text() == before
+    assert "connection" not in semantic_layer._spec("users")["source"]
+
+
+def test_load_table_is_virtual_and_writes_no_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    df = load_table("payments", FAKE_CONNECTION)
+    assert df.schema.name == "payments"
+    assert hasattr(df, "query_builder")
+    assert not Path(tmp_path, "datasets").exists()
+
+
+def test_build_schema_rejects_unknown_table():
+    with pytest.raises(ValueError):
+        build_schema("refunds", FAKE_CONNECTION)

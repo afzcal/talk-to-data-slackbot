@@ -1,0 +1,79 @@
+"""Semantic Layer: Beam's tables as PandasAI datasets, built in memory from ``semantic_layer/*.yaml``.
+
+The connection is added from the ``DB_*`` variables at load time, so the password never
+lands on disk: no ``pai.create()`` and no ``datasets/`` folder.
+"""
+
+import copy
+import os
+from functools import cache
+from pathlib import Path
+
+import yaml
+from pandasai.data_loader.loader import DatasetLoader
+from pandasai.data_loader.semantic_layer_schema import SemanticLayerSchema
+
+SEMANTIC_LAYER_DIR = Path(__file__).resolve().parents[4] / "semantic_layer"
+TABLES = ("users", "subscriptions", "payments", "sessions", "trials")
+DATASET_ORG = "beam-v1"
+
+
+@cache
+def _spec(table: str) -> dict:
+    if table not in TABLES:
+        raise ValueError(f"Unknown table: {table}")
+    return yaml.safe_load((SEMANTIC_LAYER_DIR / f"{table}.yaml").read_text())
+
+
+def connection_from_env() -> dict:
+    """Read the database login from the ``DB_*`` environment variables.
+
+    Returns
+    -------
+    dict
+        ``host``, ``port`` (int), ``database``, ``user``, and ``password``.
+    """
+    return {
+        "host": os.environ["DB_HOST"],
+        "port": int(os.environ["DB_PORT"]),
+        "database": os.environ["DB_NAME"],
+        "user": os.environ["DB_USER"],
+        "password": os.environ["DB_PASS"],
+    }
+
+
+def build_schema(table: str, connection: dict) -> SemanticLayerSchema:
+    """Build one table's PandasAI schema with its connection, in memory.
+
+    Parameters
+    ----------
+    table : str
+        One of ``TABLES``.
+    connection : dict
+        As returned by ``connection_from_env``.
+
+    Returns
+    -------
+    SemanticLayerSchema
+    """
+    spec = copy.deepcopy(_spec(table))
+    spec["source"]["connection"] = connection
+    return SemanticLayerSchema(**spec)
+
+
+def load_table(table: str, connection: dict):
+    """Return a PandasAI virtual dataframe for one table; no query runs until it's used.
+
+    Parameters
+    ----------
+    table : str
+        One of ``TABLES``.
+    connection : dict
+        As returned by ``connection_from_env``.
+
+    Returns
+    -------
+    pandasai.VirtualDataFrame
+    """
+    schema = build_schema(table, connection)
+    return DatasetLoader.create_loader_from_schema(schema, f"{DATASET_ORG}/{table}").load()
