@@ -26,6 +26,7 @@ from pandasai import Agent
 from pandasai.data_loader.semantic_layer_schema import SemanticLayerSchema
 from pandasai.data_loader.sql_loader import SQLDatasetLoader
 from pandasai.llm.base import LLM
+from pandasai_litellm import litellm as pandasai_litellm
 from pandasai_litellm.litellm import LiteLLM
 
 from slackbot import pandasai_postgres
@@ -36,7 +37,9 @@ logger = logging.getLogger(__name__)
 TABLES = ("users", "subscriptions", "payments", "sessions", "trials")
 SEMANTIC_LAYER = Path(__file__).resolve().parents[4] / "semantic_layer"
 DATASET_ORG = "beam-v2"
-MAX_RETRIES = 1
+# The bot retries a failed question once itself, with the error fed back; PandasAI's own retries would stack on that.
+MAX_RETRIES = 0
+LLM_TIMEOUT_SECONDS = 25
 
 
 def db_connection(environ: Mapping[str, str]) -> dict:
@@ -140,11 +143,20 @@ class SqlRecordingAgent(Agent):
     ----------
     sql : list of str
         The queries of the last code run, as the LLM wrote them.
+    retry_reasons : list of str
+        Why PandasAI asked the LLM for new code, one entry per regeneration.
     """
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.sql: list[str] = []
+        self.retry_reasons: list[str] = []
+
+    def _regenerate_code_after_error(self, code: str, error: Exception) -> str:
+        reason = f"{type(error).__name__}: {error}"[:300]
+        self.retry_reasons.append(reason)
+        logger.info("PandasAI is regenerating its code: %s", reason)
+        return super()._regenerate_code_after_error(code, error)
 
     def execute_code(self, code: str) -> dict:
         """Run generated code, starting a fresh SQL record for this run."""
@@ -156,8 +168,43 @@ class SqlRecordingAgent(Agent):
         return super()._execute_sql_query(query)
 
 
+class CountingLiteLLM(LiteLLM):
+    """PandasAI's LiteLLM wrapper, keeping the tokens used and the prompts sent since the last ``take_usage``."""
+
+    def __init__(self, model: str, **kwargs):
+        super().__init__(model, **kwargs)
+        self.tokens = 0
+        self.prompts: list[str] = []
+
+    def call(self, instruction, _=None) -> str:
+        """Send the prompt as PandasAI does, counting its tokens."""
+        prompt = instruction.to_string()
+        self.prompts.append(prompt)
+        response = pandasai_litellm.completion(
+            model=self.model, messages=[{"content": prompt, "role": "user"}], **self.params
+        )
+        self.tokens += getattr(getattr(response, "usage", None), "total_tokens", 0) or 0
+        return response.choices[0].message.content
+
+
+def take_usage() -> tuple[int, str]:
+    """Return the tokens used and the prompts sent to the LLM since the last call, then reset both.
+
+    Returns
+    -------
+    tuple of (int, str)
+        Zero and an empty string when PandasAI's LLM isn't the counting one.
+    """
+    llm = pai.config.get().llm
+    if not isinstance(llm, CountingLiteLLM):
+        return 0, ""
+    tokens, prompts = llm.tokens, "\n\n=====\n\n".join(llm.prompts)
+    llm.tokens, llm.prompts = 0, []
+    return tokens, prompts
+
+
 def configure(llm: LLM) -> None:
-    """Point PandasAI at ``llm`` with one retry after an error.
+    """Point PandasAI at ``llm`` with its own retries off.
 
     ``pai.config.set`` replaces the whole config, so the LLM and the retry
     cap go in the same call.
@@ -203,9 +250,9 @@ def _prime(llm: LLM) -> None:
 
 @functools.cache
 def _ready() -> tuple:
-    env.load()
+    env.load_engine_env()
     pandasai_postgres.apply()
-    _prime(LiteLLM(model=env.llm_model()))
+    _prime(CountingLiteLLM(model=env.llm_model(), timeout=LLM_TIMEOUT_SECONDS))
     database = Database(db_connection(os.environ))
     datasets = tuple(load_datasets(os.environ, database.run))
     rows = {}
@@ -213,7 +260,7 @@ def _ready() -> tuple:
         df.head()
         rows[df.schema.name] = df.rows_count
     logger.info("Engine ready: %s", ", ".join(f"{name} {count:,} rows" for name, count in rows.items()))
-    return datasets
+    return datasets, database
 
 
 def warm_up() -> None:
@@ -223,4 +270,9 @@ def warm_up() -> None:
 
 def make_agent() -> SqlRecordingAgent:
     """Return a fresh agent over all five tables, warming up first if needed."""
-    return SqlRecordingAgent(list(_ready()))
+    return SqlRecordingAgent(list(_ready()[0]))
+
+
+def run_sql(sql: str) -> pd.DataFrame:
+    """Run one of the bot's own checked queries on the pool, without PandasAI."""
+    return _ready()[1].run(None, sql)

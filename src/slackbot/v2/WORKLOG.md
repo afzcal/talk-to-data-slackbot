@@ -4,17 +4,11 @@ Every builder session keeps this file current: update "Now" and the round checkl
 ## Now
 - Round: 3 of 3 (started 2026-12-10 10:15 ET)
 - Real answer() calls used this round: 0 of 12. The verified-question check ran its SQL directly, which doesn't count.
-- Last commit: `ffadbaa` Add v2 work log for the round 3 hand-off
-- Uncommitted changes: none in the repo. One draft sits outside git: `.scratch/test_engine_round3_draft.py`, a full rewrite of `tests/v2/test_engine.py` for the round 3 engine API (step 1 below). It fails until that API exists, so it isn't in `tests/`. `.scratch/` is in `.git/info/exclude`.
-- In progress: step 1, the engine's round 3 API. Tests were drafted; no engine code was written yet.
+- Last commit: see `git log`; this file is committed with each step.
+- Uncommitted changes: none expected. `.scratch/` (outside git) holds probes only; the engine test draft is now `tests/v2/test_engine.py`.
+- In progress: step 2, the engine in its own process.
 - Next steps, in order:
-  1. **Engine API.** Implement it in `analysis_engine/engine.py` and `analysis_engine/pandasai_agent.py`, then move the draft back to `tests/v2/test_engine.py` and make it pass:
-     - `EngineRequest` gains `verified_id` and `feedback`.
-     - `EngineResult` gains `source` ("verified query" or "AI-written SQL"), `retries` (a tuple of reasons), `tokens`, and `prompt`.
-     - `build_prompt` adds up to two verified examples for the metric (`verified.examples_for`), the out-of-scope topics, and "A previous attempt failed: …" when `feedback` is set.
-     - `run_here(request)` does the in-process work: a valid `verified_id` runs its SQL through `pandasai_agent.run_sql` with no PandasAI; anything else goes through PandasAI. It never raises.
-     - `to_dict` / `from_dict` serialize a result; dataframes go as `to_json(orient="table")` so dates survive.
-     - In `pandasai_agent`: `MAX_RETRIES = 0`, because our single retry replaces PandasAI's (the design says they mustn't stack). Add a counting LiteLLM subclass and `take_usage()`, which returns (tokens, prompts sent) and resets. `SqlRecordingAgent` records reasons in `retry_reasons` by overriding `_regenerate_code_after_error`, and logs them. `run_sql(sql)` runs on the pool. `_ready()` calls `env.load_engine_env()` instead of `env.load()`.
+  1. **Engine API. Done.** `EngineRequest` has `verified_id`, `feedback`, `period_start`, and `period_end`; `EngineResult` has `source`, `retries`, `tokens`, and `prompt`. `engine.run_here()` runs a verified id's SQL directly (`pandasai_agent.run_sql`) and everything else through PandasAI with `MAX_RETRIES = 0`. Errors come back as one scrubbed line (`short_error`, `_scrub`), Postgres NUMERIC values as floats, and `to_dict` / `from_dict` (plus the request pair) carry results between processes. `engine.run_question()` still calls `run_here()` in-process until step 2.
   2. **Engine in its own process.** `analysis_engine/process.py` is the client: `subprocess.Popen([sys.executable, "-m", "slackbot.v2.analysis_engine.server"], env=env.engine_environment(os.environ), cwd=<repo root>)`, sending one JSON line per request with a per-request timeout, restarting the child if it dies or hangs, and one lock. `analysis_engine/server.py` is the child loop with ops `warm_up` and `run`. Its first lines keep stdout for the protocol: `out = os.fdopen(os.dup(1), "w", buffering=1); os.dup2(2, 1)`, so library prints go to stderr. Then `engine.run_question()` calls the child, and `engine.warm_up()` starts and warms it. Test with a fake child (`sys.executable -c <script>`), offline.
   3. **Router** (`orchestration/router.py`):
      - Parse robustly: take the first `{…}` from the reply, lowercase the action, and coerce filters given as a string. A ValueError on an unknown action caused a bare-number fallback in the owner's test.

@@ -1,9 +1,14 @@
+import json
+import logging
 import os
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pandasai as pai
+import pandasai_litellm.litellm
 import pytest
 from pandasai.core.response import (
     ChartResponse,
@@ -16,8 +21,8 @@ from pandasai.data_loader.semantic_layer_schema import SemanticLayerSchema
 from pandasai.llm.base import LLM
 
 from slackbot import pandasai_postgres
-from slackbot.v2.analysis_engine import engine, pandasai_agent
-from slackbot.v2.analysis_engine.engine import EngineRequest, build_prompt
+from slackbot.v2.analysis_engine import engine, pandasai_agent, verified
+from slackbot.v2.analysis_engine.engine import EngineRequest, EngineResult, build_prompt
 from slackbot.v2.analysis_engine.pandasai_agent import (
     TABLES,
     SqlRecordingAgent,
@@ -150,7 +155,7 @@ def test_warm_up_patches_pandasai_caps_retries_and_prefetches(monkeypatch, fresh
 
     assert patched == [True]
     assert len(primed) == 1
-    assert pai.config.get().max_retries == 1
+    assert pai.config.get().max_retries == 0
     assert pai.config.get().llm.model == "gpt-test"
     assert len(runner.queries) == 2 * len(TABLES)
     agent = pandasai_agent.make_agent()
@@ -158,33 +163,55 @@ def test_warm_up_patches_pandasai_caps_retries_and_prefetches(monkeypatch, fresh
     assert len(runner.queries) == 2 * len(TABLES)
 
 
-def test_pandasai_gets_one_retry_with_the_error_and_the_rules_in_every_prompt(fresh_engine):
+def test_pandasai_makes_one_attempt_and_our_rules_reach_its_prompt(fresh_engine):
     frame = pai.DataFrame(pd.DataFrame({"a": [1, 2, 3]}))
     table = frame.schema.name
     bad = f'```python\nresult = {{"type": "number", "value": execute_sql_query("SELECT nope FROM {table}")}}\n```'
     llm = ScriptedLLM([bad])
     pandasai_agent.configure(llm)
-    SqlRecordingAgent([frame]).chat(build_prompt(CHURN))
-    assert len(llm.prompts) == 2
-    assert "nope" in llm.prompts[1]
-    for prompt in llm.prompts:
-        assert "DATE_TRUNC('month'" in prompt
-        assert "CAST(" in prompt
+    response = SqlRecordingAgent([frame]).chat(build_prompt(CHURN))
+    assert response.type == "error"
+    assert len(llm.prompts) == 1
+    assert "DATE_TRUNC('month'" in llm.prompts[0] and "CAST(" in llm.prompts[0]
 
 
-def test_the_retry_can_succeed(fresh_engine):
-    frame = pai.DataFrame(pd.DataFrame({"a": [1, 2, 3]}))
-    table = frame.schema.name
-    bad = f'```python\nresult = {{"type": "number", "value": execute_sql_query("SELECT nope FROM {table}")}}\n```'
-    good = (
-        f'```python\nresult = {{"type": "number", '
-        f'"value": int(execute_sql_query("SELECT SUM(a) AS s FROM {table}").iloc[0, 0])}}\n```'
-    )
-    pandasai_agent.configure(ScriptedLLM([bad, good]))
+def test_a_regenerated_attempt_records_and_logs_why(fresh_engine, caplog):
+    frame = pai.DataFrame(pd.DataFrame({"a": [1]}))
+    code = f'result = {{"type": "number", "value": int(execute_sql_query("SELECT 1 AS x FROM {frame.schema.name}").iloc[0, 0])}}'
+    pandasai_agent.configure(ScriptedLLM([f"```python\n{code}\n```"]))
     agent = SqlRecordingAgent([frame])
-    response = agent.chat(build_prompt(CHURN))
-    assert (response.type, response.value) == ("number", 6)
-    assert agent.sql == [f"SELECT SUM(a) AS s FROM {table}"]
+    with caplog.at_level(logging.INFO, logger=pandasai_agent.logger.name):
+        agent._regenerate_code_after_error("x = 1", ValueError("column nope does not exist"))
+    assert agent.retry_reasons == ["ValueError: column nope does not exist"]
+    assert "regenerating its code: ValueError: column nope does not exist" in caplog.text
+
+
+def test_a_reply_without_code_is_regenerated_once_and_the_reason_kept(fresh_engine):
+    frame = pai.DataFrame(pd.DataFrame({"a": [1, 2, 3]}))
+    code = f'result = {{"type": "number", "value": int(execute_sql_query("SELECT SUM(a) AS s FROM {frame.schema.name}").iloc[0, 0])}}'
+    llm = ScriptedLLM(["Sorry, no code.", f"```python\n{code}\n```"])
+    pandasai_agent.configure(llm)
+    agent = SqlRecordingAgent([frame])
+    assert agent.chat("total of a?").value == 6
+    assert len(llm.prompts) == 2
+    assert agent.retry_reasons == ["NoCodeFoundError: No code found in the response"]
+
+
+def test_the_counting_llm_keeps_tokens_and_prompts_until_taken(monkeypatch, fresh_engine):
+    def fake_completion(**kwargs):
+        message = SimpleNamespace(content="```python\nx = 1\n```")
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=SimpleNamespace(total_tokens=120))
+
+    monkeypatch.setattr(pandasai_litellm.litellm, "completion", fake_completion)
+    llm = pandasai_agent.CountingLiteLLM(model="gpt-test")
+    pandasai_agent.configure(llm)
+    prompt = SimpleNamespace(to_string=lambda: "the prompt")
+    assert llm.call(prompt) == "```python\nx = 1\n```"
+    llm.call(prompt)
+    assert pandasai_agent.take_usage() == (240, "the prompt\n\n=====\n\nthe prompt")
+    assert pandasai_agent.take_usage() == (0, "")
+    pandasai_agent.configure(ScriptedLLM(["x"]))
+    assert pandasai_agent.take_usage() == (0, "")
 
 
 def test_the_prompt_carries_the_question_terms_and_sql_rules():
@@ -209,6 +236,11 @@ def test_a_follow_up_carries_its_terms_even_when_the_question_is_not_rewritten()
         "Period: May 2026",
         "Filters: paid plans",
     ]
+
+
+def test_the_period_line_carries_its_bounds_when_the_router_settled_them():
+    request = EngineRequest("q", period="April 2026", period_start="2026-04-01", period_end="2026-05-01")
+    assert "Period: April 2026 (from 2026-04-01 up to but not including 2026-05-01)" in build_prompt(request)
 
 
 def test_the_prompt_skips_missing_terms():
@@ -269,8 +301,9 @@ def test_error_response_is_an_error_result():
 
 
 class FakeAgent:
-    def __init__(self, response=None, exc=None, sql=None):
+    def __init__(self, response=None, exc=None, sql=None, retry_reasons=()):
         self.response, self.exc, self.sql = response, exc, sql or []
+        self.retry_reasons = list(retry_reasons)
         self.calls = []
 
     def chat(self, query, output_type=None):
@@ -280,32 +313,130 @@ class FakeAgent:
         return self.response
 
 
-def test_run_question_sends_the_full_prompt_and_returns_the_answer_and_sql(monkeypatch):
-    agent = FakeAgent(response=NumberResponse(0.0402, "code"), sql=["SELECT 0.0402"])
+@pytest.fixture
+def usage(monkeypatch):
+    monkeypatch.setattr(pandasai_agent, "take_usage", lambda: (321, "the prompt PandasAI sent"))
+
+
+def test_run_here_sends_the_full_prompt_and_returns_the_answer_sql_and_usage(monkeypatch, usage):
+    agent = FakeAgent(response=NumberResponse(0.0402, "code"), sql=["SELECT 0.0402"], retry_reasons=["ValueError: x"])
     monkeypatch.setattr(pandasai_agent, "make_agent", lambda: agent)
-    result = engine.run_question(CHURN)
+    result = engine.run_here(CHURN)
     assert agent.calls == [(build_prompt(CHURN), None)]
-    assert (result.kind, result.value, result.sql) == ("number", 0.0402, "SELECT 0.0402")
+    assert (result.kind, result.value, result.sql, result.source) == ("number", 0.0402, "SELECT 0.0402", "AI-written SQL")
+    assert (result.tokens, result.prompt, result.retries) == (321, "the prompt PandasAI sent", ("ValueError: x",))
 
 
-def test_run_question_asks_for_a_dataframe_when_charting(monkeypatch):
+def test_run_here_asks_for_a_dataframe_when_charting(monkeypatch, usage):
     agent = FakeAgent(response=DataFrameResponse(pd.DataFrame({"m": [1]}), "code"))
     monkeypatch.setattr(pandasai_agent, "make_agent", lambda: agent)
-    engine.run_question(EngineRequest("Plot monthly revenue for 2025.", shape="chart"))
+    engine.run_here(EngineRequest("Plot monthly revenue for 2025.", shape="chart"))
     assert agent.calls[0][1] == "dataframe"
 
 
-def test_run_question_turns_any_exception_into_an_error_result(monkeypatch):
-    agent = FakeAgent(exc=RuntimeError("database down"))
+def test_run_here_turns_any_exception_into_an_error_result(monkeypatch, usage):
+    monkeypatch.setattr(pandasai_agent, "make_agent", lambda: FakeAgent(exc=RuntimeError("database down")))
+    result = engine.run_here(CHURN)
+    assert result.kind == "error" and "RuntimeError" in result.error
+
+
+def test_a_verified_question_runs_its_own_sql_without_pandasai(monkeypatch):
+    ran = []
+    monkeypatch.setattr(pandasai_agent, "run_sql", lambda sql: ran.append(sql) or pd.DataFrame({"signups": [6014]}))
+    monkeypatch.setattr(pandasai_agent, "make_agent", lambda: (_ for _ in ()).throw(AssertionError("PandasAI used")))
+    result = engine.run_here(EngineRequest("How many users signed up in 2024?", verified_id="signups_2024"))
+    assert ran == [verified.by_id("signups_2024").sql]
+    assert (result.kind, result.source, result.sql) == ("dataframe", "verified query", ran[0])
+    assert result.value["signups"].tolist() == [6014]
+
+
+def test_an_unknown_verified_id_falls_back_to_pandasai(monkeypatch, usage):
+    agent = FakeAgent(response=NumberResponse(1, "code"))
     monkeypatch.setattr(pandasai_agent, "make_agent", lambda: agent)
-    result = engine.run_question(CHURN)
-    assert result.kind == "error"
-    assert "RuntimeError" in result.error
+    assert engine.run_here(EngineRequest("q", verified_id="nope")).source == "AI-written SQL"
+
+
+def test_the_prompt_adds_checked_examples_the_out_of_scope_list_and_feedback():
+    prompt = build_prompt(EngineRequest("What was churn in March 2026?", metric="churn_rate", feedback="Rates must be ratios."))
+    example = verified.examples_for("churn_rate")[0]
+    assert example.question in prompt and example.sql in prompt
+    assert "refunds" in prompt and "ad spend" in prompt and "plan changes" in prompt
+    assert "A previous attempt failed: Rates must be ratios." in prompt
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        EngineResult("number", 0.0402, "SELECT 1", tokens=5, retries=("ValueError: x",)),
+        EngineResult("string", "Web", None, source="verified query"),
+        EngineResult("chart", "/abs/c.png", "SELECT 2"),
+        EngineResult("error", None, None, error="RuntimeError: down", prompt="p"),
+    ],
+)
+def test_results_survive_the_trip_between_processes(result):
+    assert engine.from_dict(json.loads(json.dumps(engine.to_dict(result)))) == result
+
+
+def test_tables_keep_their_dates_and_numbers_between_processes():
+    frame = pd.DataFrame({"month": pd.to_datetime(["2025-01-01", "2025-02-01"]), "revenue_usd": [40690.0, 43040.0]})
+    back = engine.from_dict(json.loads(json.dumps(engine.to_dict(EngineResult("dataframe", frame, "SELECT 3")))))
+    assert back.value.equals(frame)
+    assert pd.api.types.is_datetime64_any_dtype(back.value["month"])
 
 
 def test_priming_runs_pandasai_once_offline_then_sets_the_real_llm(fresh_engine):
     real = ScriptedLLM(["unused"])
     pandasai_agent._prime(real)
     assert pai.config.get().llm is real
-    assert pai.config.get().max_retries == 1
+    assert pai.config.get().max_retries == 0
     assert real.prompts == []
+
+
+def test_postgres_numeric_values_come_back_as_floats():
+    frame = pd.DataFrame({"plan": ["monthly"], "churn_rate": [Decimal("0.040185")], "churned": [322]})
+    result = engine.to_result(DataFrameResponse(frame, "code"), ["SELECT 1"])
+    assert result.value["churn_rate"].dtype == float and result.value["churn_rate"][0] == pytest.approx(0.040185)
+    assert type(engine.to_result(NumberResponse(Decimal("0.5"), "code"), []).value) is float
+
+
+def test_an_error_is_cut_down_to_its_cause_without_paths():
+    trace = (
+        "Traceback (most recent call last):\n"
+        '  File "/Users/someone/site-packages/pandasai/x.py", line 29, in execute\n'
+        "    exec(code, self._environment)\n"
+        'psycopg2.errors.UndefinedColumn: column "nope" does not exist\n'
+        "LINE 1: SELECT nope FROM users\n"
+        "\nThe above exception was the direct cause of the following exception:\n\n"
+        "Traceback (most recent call last):\n"
+        '  File "/Users/someone/site-packages/pandasai/y.py", line 31, in execute\n'
+        "pandasai.exceptions.CodeExecutionError: Code execution failed\n"
+    )
+    result = engine.to_result(ErrorResponse(error=trace), [])
+    assert result.error == 'psycopg2.errors.UndefinedColumn: column "nope" does not exist LINE 1: SELECT nope FROM users'
+    assert engine.short_error("RuntimeError: database down") == "RuntimeError: database down"
+    assert len(engine.short_error("ValueError: " + "x" * 2000)) == engine.MAX_ERROR_CHARS
+
+
+def test_errors_leave_the_engine_without_the_database_login(monkeypatch, usage):
+    monkeypatch.setenv("DB_HOST", "db.secret-host.example")
+    monkeypatch.setenv("DB_PASS", "hunter2-password")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-key")
+    error = RuntimeError('connection to "db.secret-host.example" failed for hunter2-password with sk-secret-key')
+    monkeypatch.setattr(pandasai_agent, "make_agent", lambda: FakeAgent(exc=error))
+    result = engine.run_here(CHURN)
+    assert result.error == 'RuntimeError: connection to "***" failed for *** with ***'
+
+
+def test_a_failed_verified_query_is_an_error_result(monkeypatch):
+    def down(sql):
+        raise RuntimeError("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(pandasai_agent, "run_sql", down)
+    result = engine.run_here(EngineRequest("How many users signed up in 2024?", verified_id="signups_2024"))
+    assert (result.kind, result.source) == ("error", "verified query")
+    assert "statement timeout" in result.error
+
+
+def test_requests_survive_the_trip_between_processes():
+    request = EngineRequest("q", "churn_rate", "d", "April 2026", ("paid plans",), "table", "churn_rate_2026_04", "why", "2026-04-01", "2026-05-01")
+    assert engine.request_from_dict(json.loads(json.dumps(engine.request_to_dict(request)))) == request
