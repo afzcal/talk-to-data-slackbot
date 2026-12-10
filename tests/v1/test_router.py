@@ -212,3 +212,8 @@ def test_a_new_question_that_mentions_a_shape_goes_to_the_llm(llm, message):
     decision = route(message, previous=APRIL)
     assert decision.action == "answer"
     assert len(calls) == 1
+
+
+def test_the_router_answers_defined_measures_instead_of_asking_how_to_define_them():
+    prompt = router.system_prompt()
+    assert "never ask how to define" in prompt

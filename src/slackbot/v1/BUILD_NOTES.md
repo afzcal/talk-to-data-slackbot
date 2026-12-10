@@ -273,3 +273,13 @@ A fresh review of v1 (`reviews/v1/review.md`, outside this repo) found five Impo
 | What share of our users are in India? | answer | 20.02% of our users are in India. | 3.8 |
 
 The probe didn't show the setting's value. The router dropped the column request from its standalone question, so the code check didn't fire in this real run; the offline tests cover it.
+
+## Round 4: three fixes from the eval (2026-12-10)
+
+### Fixes
+
+1. **Churn for each month of a period.**
+   - The engine's SQL notes now describe any rate over a run of months: lay out the months first (`generate_series` in the `SELECT` list of a subquery), `LEFT JOIN` the rows active at any point in each month, and count the active rows (the bottom) and those among them that ended in the month (the top). They also cover the start-of-month variant. They say never to filter the table on its own dates for the period, and never to group rows by one of their own dates.
+   - PandasAI's code cleaner refuses `generate_series` directly in `FROM`: sqlglot reads it as a table with an empty name ("Query uses unauthorized table: ."). The first real run failed that way twice, so the notes give the subquery form, and a test checks that their example passes PandasAI's table check.
+   - Output check: rows of a rate whose rate column is 1 (or 100) in every row, over two or more rows, mean the top and the bottom counted the same rows. That result uses the engine's one retry, with a hint that names the mistake.
+   - The router no longer asks how to define a measure the semantic layer defines. "What was churn in March 2025?" had been asked back.

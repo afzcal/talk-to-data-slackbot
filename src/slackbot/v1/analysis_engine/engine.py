@@ -8,6 +8,7 @@ Later calls reuse all of it.
 
 import logging
 import os
+import re
 import threading
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -49,7 +50,8 @@ SQL_NOTES = """Notes for the Postgres SQL:
 - Group by month with DATE_TRUNC('month', column); never TO_CHAR.
 - Write no SQL comments.
 - Bound a period with >= its first day and < the first day of the next period.
-- Keep it short, since the answer waits on it: one SELECT where you can, with COUNT(*) FILTER (WHERE ...) for conditional counts instead of CTEs, and Python without comments."""
+- Keep it short, since the answer waits on it: one SELECT where you can, with COUNT(*) FILTER (WHERE ...) for conditional counts instead of CTEs, and Python without comments.
+- A rate for each month of a period (churn by month, for example): lay out the months first, one row per month, from generate_series in the SELECT list of a subquery (PandasAI refuses a function directly in FROM as an unknown table). Then LEFT JOIN the rows active at any point in each month (started before the next month's 1st, and end empty or on or after the month's 1st). Per month, the bottom counts those active rows and the top counts the ones among them whose end date falls in the month; return both counts and the rate. Never filter the table on its own start or end date for the whole period first, and never group rows by one of their own dates: that leaves only the rows that ended, so the top equals the bottom. For churn of the base at the start of the month, count only rows that started before the month's 1st, in both the top and the bottom. With first_month and last_month as DATE literals, e.g. SELECT m.month_start, COUNT(s.subscription_id) FILTER (WHERE s.end_date >= m.month_start AND s.end_date < m.month_start + INTERVAL '1 month') AS ended, COUNT(s.subscription_id) AS active FROM (SELECT generate_series(first_month, last_month, INTERVAL '1 month') AS month_start) AS m LEFT JOIN subscriptions s ON s.plan IN ('monthly', 'annual') AND s.start_date < m.month_start + INTERVAL '1 month' AND (s.end_date IS NULL OR s.end_date >= m.month_start) GROUP BY m.month_start ORDER BY m.month_start; then the rate is ended divided by active."""
 ROWS_NOTE = "Return the rows as a DataFrame; don't draw a chart."
 
 Kind = Literal["number", "string", "dataframe", "chart", "error"]
@@ -83,10 +85,40 @@ class EngineResult:
 
 
 EMPTY_HINT = "The answer came back empty (no rows or no value). Check the filters, joins, and date bounds."
+SAME_ROWS_HINT = (
+    "The rate came out as 100% in every row: its top and bottom counted the same rows. That happens when the table "
+    "is filtered on the event's date (such as end_date) for the period, or grouped by one of its own dates, before "
+    "counting, so only the rows with the event are left. Lay out the periods first, with generate_series in the "
+    "SELECT list of a subquery (not directly in FROM), then for each one count over all the rows: the bottom is "
+    "every row active at any point in it, and the top is the ones whose event date falls in it."
+)
+RATE_COLUMN = re.compile(r"rate|share|ratio|pct|percent|conversion|churn(?!ed)", re.IGNORECASE)
 
 
 class EmptyResultError(ValueError):
     """PandasAI's code ran but returned nothing; worth the one retry."""
+
+
+class SameTopAndBottomError(ValueError):
+    """A rate's top and bottom counted the same rows in every row; worth the one retry."""
+
+
+def same_top_and_bottom(value: Any) -> bool:
+    """True for rows of a rate whose top equals its bottom in every row: the rate is 1 (or 100) throughout.
+
+    Only for two or more rows, since a single 100% can be right.
+    """
+    if not isinstance(value, pd.DataFrame) or len(value) < 2:
+        return False
+    for column in value.columns:
+        values = value[column]
+        if not RATE_COLUMN.search(str(column)) or not pd.api.types.is_numeric_dtype(values):
+            continue
+        if pd.api.types.is_bool_dtype(values) or values.isna().any():
+            continue
+        if values.eq(1).all() or values.eq(100).all():
+            return True
+    return False
 
 
 def is_empty(value: Any) -> bool:
@@ -120,7 +152,8 @@ class _RecordingAgent(Agent):
         return self._response_parser.parse(self.execute_code(code), code)
 
     def ask(self, query: str, output_type: str | None = None):
-        """Like ``Agent.chat``, with exactly one more attempt after an error or an empty answer.
+        """Like ``Agent.chat``, with exactly one more attempt after an error, an empty answer, or a rate whose
+        top equals its bottom in every row.
 
         The failed code and its error go back to the LLM, as in PandasAI's own retries,
         which can otherwise make several more LLM calls. Code the check refuses counts as
@@ -133,6 +166,8 @@ class _RecordingAgent(Agent):
             response = self._run(self.generate_code(query))
             if not isinstance(response, ChartResponse) and is_empty(response.value):
                 raise EmptyResultError(EMPTY_HINT)
+            if same_top_and_bottom(response.value):
+                raise SameTopAndBottomError(SAME_ROWS_HINT)
             return response
         except Exception as exc:  # noqa: BLE001 - any error, or an empty answer, gets the one retry
             logger.info("PandasAI attempt failed with %s; retrying once", type(exc).__name__)

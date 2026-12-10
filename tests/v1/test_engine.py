@@ -259,3 +259,53 @@ def test_unsafe_code_twice_ends_with_an_error_and_never_runs(local_users, monkey
     result = engine.run("How many users are there?", ["users"])
     assert (result.kind, result.error, result.sql) == ("error", "UnsafeCodeError", None)
     assert len(llm.prompts) == 2
+
+
+ALL_RATES_ONE = (
+    'df = execute_sql_query("SELECT country AS month, 4 AS churned, 4 AS active, 1.0 AS churn_rate FROM users")\n'
+    'result = {"type": "dataframe", "value": df}'
+)
+GOOD_ROWS = (
+    'df = execute_sql_query("SELECT country AS month, 0.04 AS churn_rate FROM users")\n'
+    'result = {"type": "dataframe", "value": df}'
+)
+
+
+def test_the_notes_lay_out_the_months_first_for_a_rate_over_months():
+    prompt = build_prompt("Churn by month in 2025")
+    assert "(SELECT generate_series(" in prompt
+    assert "never group" in prompt.lower()
+    assert "start of the month" in prompt
+
+
+def test_the_months_pattern_in_the_notes_passes_pandasais_table_check():
+    from pandasai.query_builders.sql_parser import SQLParser
+
+    example = "SELECT " + engine.SQL_NOTES.split("e.g. SELECT ", 1)[1].split(";", 1)[0]
+    assert SQLParser.extract_table_names(example) == ["subscriptions"]
+
+
+@pytest.mark.parametrize(
+    "frame, same",
+    [
+        (pd.DataFrame({"month": [1, 2, 3], "churn_rate": [1.0, 1.0, 1.0]}), True),
+        (pd.DataFrame({"month": [1, 2], "conversion_pct": [100.0, 100.0]}), True),
+        (pd.DataFrame({"month": [1, 2], "churned": [5, 7], "active": [5, 7], "rate": [1.0, 1.0]}), True),
+        (pd.DataFrame({"month": [1, 2, 3], "churn_rate": [0.04, 1.0, 0.05]}), False),
+        (pd.DataFrame({"month": [1], "churn_rate": [1.0]}), False),
+        (pd.DataFrame({"month": [1, 2], "churned": [1, 1], "revenue": [10.0, 12.0]}), False),
+        (pd.DataFrame({"plan": ["monthly", "annual"], "share_paid": [0.5, 0.5]}), False),
+    ],
+)
+def test_same_top_and_bottom_spots_a_rate_of_100_percent_in_every_row(frame, same):
+    assert engine.same_top_and_bottom(frame) is same
+
+
+def test_a_rate_of_100_percent_in_every_row_uses_the_one_retry_with_a_hint(local_users):
+    llm = local_users(ALL_RATES_ONE, GOOD_ROWS)
+    result = engine.run("Churn by month", ["users"], output_type="dataframe")
+    assert result.kind == "dataframe"
+    assert list(result.value["churn_rate"]) == [0.04, 0.04, 0.04]
+    assert len(llm.prompts) == 2
+    assert "same rows" in llm.prompts[1]
+    assert "generate_series" in llm.prompts[1]
