@@ -1,7 +1,10 @@
 """Analysis engine: a question in, a number, text, table, or chart out, with its SQL.
 
-PandasAI is imported only on warm-up or the first question, so importing
-the bot stays light and free of side effects.
+The bot calls ``run_question`` and ``warm_up``, which hand the work to the
+engine's own process (``process`` and ``server``). That process calls
+``run_here`` and ``warm_up_here``, the only code that loads PandasAI, so
+importing the bot stays light and the generated code never runs next to
+the Slack tokens.
 """
 
 import io
@@ -278,19 +281,46 @@ def run_here(request: EngineRequest) -> EngineResult:
     return result
 
 
-def warm_up() -> None:
-    """Load PandasAI, open the database pool, and fetch what doesn't change."""
+def warm_up_here() -> None:
+    """Load PandasAI in this process, open the database pool, and fetch what doesn't change."""
     from slackbot.v2.analysis_engine import pandasai_agent
 
     pandasai_agent.warm_up()
 
 
+def warm_up() -> None:
+    """Start the engine process and warm it up. A failure is only logged; the first question then pays for it."""
+    from slackbot.v2.analysis_engine import process
+
+    try:
+        reply = process.ENGINE.call({"op": "warm_up"}, process.WARM_UP_TIMEOUT)
+        if not reply.get("ok"):
+            logger.warning("Engine warm-up failed: %s", reply.get("error"))
+    except Exception as exc:  # noqa: BLE001 - startup goes on
+        logger.warning("Engine warm-up failed: %s", type(exc).__name__)
+
+
 def run_question(request: EngineRequest) -> EngineResult:
-    """Answer one question with the analysis engine.
+    """Answer one question in the engine process.
+
+    Parameters
+    ----------
+    request : EngineRequest
+        The question and the terms the router settled.
 
     Returns
     -------
     EngineResult
-        Never raises: any failure comes back as kind "error".
+        Never raises: any failure, including an engine process that died
+        or didn't answer in time, comes back as kind "error".
     """
-    return run_here(request)
+    from slackbot.v2.analysis_engine import process
+
+    try:
+        reply = process.ENGINE.call({"op": "run", "request": request_to_dict(request)}, process.RUN_TIMEOUT)
+        if not reply.get("ok"):
+            return EngineResult("error", None, None, error=str(reply.get("error") or "the engine gave no reason"))
+        return from_dict(reply["result"])
+    except Exception as exc:  # noqa: BLE001 - the bot must always reply
+        logger.warning("Engine process failed: %s", type(exc).__name__)
+        return EngineResult("error", None, None, error=f"{type(exc).__name__}: {exc}")

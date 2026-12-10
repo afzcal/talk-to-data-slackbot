@@ -10,16 +10,22 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    """No v2 test may load .env or reach OpenAI; a test that needs an LLM passes a fake."""
+    """No v2 test may load .env, reach OpenAI, or start the engine process; a test that needs one passes a fake."""
     import litellm
     import pandasai_litellm.litellm
 
     from slackbot.v2 import env
+    from slackbot.v2.analysis_engine import process
 
     def blocked(*args, **kwargs):
         raise RuntimeError("a test tried to call the real LLM")
+
+    class NoEngine:
+        def call(self, message, timeout=None):
+            raise RuntimeError("a test tried to start the real engine process")
 
     monkeypatch.setattr(env, "load", lambda: None)
     monkeypatch.setattr(env, "load_engine_env", lambda: None)
     monkeypatch.setattr(litellm, "completion", blocked)
     monkeypatch.setattr(pandasai_litellm.litellm, "completion", blocked)
+    monkeypatch.setattr(process, "ENGINE", NoEngine())

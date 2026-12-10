@@ -6,10 +6,10 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - Real answer() calls used this round: 0 of 12. The verified-question check ran its SQL directly, which doesn't count.
 - Last commit: see `git log`; this file is committed with each step.
 - Uncommitted changes: none expected. `.scratch/` (outside git) holds probes only; the engine test draft is now `tests/v2/test_engine.py`.
-- In progress: step 2, the engine in its own process.
+- In progress: step 3, the router.
 - Next steps, in order:
   1. **Engine API. Done.** `EngineRequest` has `verified_id`, `feedback`, `period_start`, and `period_end`; `EngineResult` has `source`, `retries`, `tokens`, and `prompt`. `engine.run_here()` runs a verified id's SQL directly (`pandasai_agent.run_sql`) and everything else through PandasAI with `MAX_RETRIES = 0`. Errors come back as one scrubbed line (`short_error`, `_scrub`), Postgres NUMERIC values as floats, and `to_dict` / `from_dict` (plus the request pair) carry results between processes. `engine.run_question()` still calls `run_here()` in-process until step 2.
-  2. **Engine in its own process.** `analysis_engine/process.py` is the client: `subprocess.Popen([sys.executable, "-m", "slackbot.v2.analysis_engine.server"], env=env.engine_environment(os.environ), cwd=<repo root>)`, sending one JSON line per request with a per-request timeout, restarting the child if it dies or hangs, and one lock. `analysis_engine/server.py` is the child loop with ops `warm_up` and `run`. Its first lines keep stdout for the protocol: `out = os.fdopen(os.dup(1), "w", buffering=1); os.dup2(2, 1)`, so library prints go to stderr. Then `engine.run_question()` calls the child, and `engine.warm_up()` starts and warms it. Test with a fake child (`sys.executable -c <script>`), offline.
+  2. **Engine in its own process. Done.** `analysis_engine/process.py` (`EngineProcess`: one child, one lock, a 45-second reply timeout, restart after a death or a hang, stopped at exit) and `analysis_engine/server.py` (the child loop; drops Slack variables, keeps stdout for the protocol). `engine.run_question()` and `engine.warm_up()` call the child; the child calls `engine.run_here()` and `engine.warm_up_here()`. Smoke-tested for real with verified SQL only (`.scratch/smoke_engine_process.py`): warm-up 4.2 s, about 0.1 s per verified query.
   3. **Router** (`orchestration/router.py`):
      - Parse robustly: take the first `{…}` from the reply, lowercase the action, and coerce filters given as a string. A ValueError on an unknown action caused a bare-number fallback in the owner's test.
      - Rewrite the definitions in `DEFINITIONS` in plain words, with no column names.
@@ -33,9 +33,9 @@ Every builder session keeps this file current: update "Now" and the round checkl
   9. **Wrap-up:** up to 12 real `answer()` calls on practice questions; the before and after replies (round 2's are below); `BUILD_NOTES.md` round 3; report.
 
 ## Round 3 checklist
-- 1, design: verified questions (15 or more, each checked against the database). **Done**: `bbd7d1b` (19 pairs, 19 of 19 match, offline rule and safety tests) and `a53e98b`. Wiring them into the engine (direct path and examples) is **in progress** (step 1).
-- 1, design: out-of-scope list in the engine. **In progress** (draft test only); the list itself exists (`analysis_engine/out_of_scope.yaml`, round 2).
-- 1, design: analysis engine in its own process, with no Slack tokens. **In progress**: `env.load_engine_env()` and `env.engine_environment()` are done in `bbd7d1b`; the process client and server are not started.
+- 1, design: verified questions (15 or more, each checked against the database). **Done**: `bbd7d1b` (19 pairs, 19 of 19 match, offline rule and safety tests) and `a53e98b`. They're wired into the engine (direct path and prompt examples). The router doesn't set `verified_id` yet (step 3).
+- 1, design: out-of-scope list in the engine. **Done**: the topics and reasons go into every PandasAI prompt (`engine.build_prompt`).
+- 1, design: analysis engine in its own process, with no Slack tokens. **Done** (`process.py`, `server.py`; `tests/v2/test_process.py` checks the child's environment has no Slack variable).
 - 1, design: output checks. Not started.
 - 1, design: footer. Not started.
 - 1, design: logger. Not started.
@@ -45,7 +45,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - 4, reshaping the last answer without re-running. Not started.
 - 5, thread follow-ups without a mention. Not started.
 - Fix: router ValueError and a fallback that names what was asked. Not started.
-- Fix: log why each retry happens. **In progress** (draft test for `retry_reasons`).
+- Fix: log why each retry happens. **Half done**: PandasAI's own regenerations are recorded and logged (`retry_reasons`); the bot's retry with feedback comes with step 7.
 - Fix: code-style captions ("churn_rate · April 2026 · paid plans"). Not started (part of item 2).
 - Fix: chart value axis starting near the data instead of zero. Not started (part of item 3).
 - Fix: "reformat that" re-running the question. Not started (item 4).
@@ -60,7 +60,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
   - Never open `.env`; code loads it with python-dotenv.
 - **Pipe test output with `set -o pipefail`.** `pytest … | tail -1 && git commit` committed a failing state once (`bbd7d1b`, fixed in `a53e98b`).
 - **Ruff here enables BLE001, RUF100, RUF012, TRY004, and I001 (import order), but not E402.** Catch-all excepts carry `# noqa: BLE001 - <reason>`.
-- **The offline safety net** (`tests/v2/conftest.py`): an autouse fixture blocks `litellm.completion`, `pandasai_litellm.litellm.completion`, `env.load`, and `env.load_engine_env`. A test that needs one patches it again, or keeps its own reference, as `test_env.py` does.
+- **The offline safety net** (`tests/v2/conftest.py`): an autouse fixture blocks `litellm.completion`, `pandasai_litellm.litellm.completion`, `env.load`, `env.load_engine_env`, and the real engine process (`process.ENGINE`). A test that needs one patches it again, or keeps its own reference, as `test_env.py` does.
 - **PandasAI quirks:**
   - `pai.config.set()` replaces the whole config, so set the LLM and `max_retries` in one call (`pandasai_agent.configure`).
   - Its first chat costs about 0.3 s of setup, which warm-up absorbs with an offline chat (`_prime`).
