@@ -287,3 +287,32 @@ The probe didn't show the setting's value. The router dropped the column request
 2. **A period before a table's data starts, and a query that finds nothing.**
    - The router now also returns `period_end`, the day after the period asked about. Before the engine runs, if that day is on or before the first day of a table the answer needs, the reply is "{Table} data starts in {month}." (for example "Trials data starts in August 2026."), with no LLM call to PandasAI. The first days come from a read-only check: users 2022-01-01, subscriptions 2022-01-11, payments and sessions 2022-01-12, trials 2026-08-01.
    - A single value of None or NaN no longer reaches PandasAI's parser, which raised `InvalidOutputValueMismatch` twice and ended as "Sorry, I couldn't answer that." It comes back as an empty answer: the one retry with the empty hint, then "None found." (route answer).
+
+3. **How a rate was calculated.**
+   - The SQL notes ask a share or rate to also return its top and bottom counts, as `numerator` and `denominator`. The engine keeps the rows of the last query it ran (`EngineResult.rows`).
+   - For a single rate (unit percent), the formatter takes the counts from those rows: the `numerator` and `denominator` columns, or else the two whole-number columns whose ratio is the answer. So the counts come from the query that ran, not from the question.
+   - The writer then writes what each count counted, read from the SQL. The line replaces the definition line: "_2,123 of 10,388. 10,388 is the total signups in 2025, and 2,123 is the signups from India in 2025._" Python checks that the line starts with these two counts and has no other new numbers. If it doesn't, the line is the counts followed by the definition. The model usually writes the counts in itself instead of the `{top}` and `{bottom}` placeholders, so both are accepted.
+   - Answers that aren't rates, and rates whose rows have no counts, keep the definition line.
+
+### Real runs (12 of 12)
+
+All after the warm-up. My own read-only SQL matched every number below.
+
+| Question | Route | First line, then the calculation line | Seconds |
+|---|---|---|---|
+| chart churn for each month of 2025 | answer | Churn rates ... ranged from 0.39% in February to 1.98% in December (chart and 12 rows) | 9.7 |
+| churn by month in 2025 (before the subquery form) | error | Sorry, I couldn't answer that. (`generate_series` in `FROM`, refused twice) | 11.9 |
+| What was churn in March 2025? (before the router rule) | ask | Please specify how you define churn ... | 1.1 |
+| churn by month in 2025 | answer | Churn rates in 2025 ranged from 0.39% in February to 1.98% in December ... (12 rows with ended, active, and rate) | 7.7 |
+| What was churn in March 2025? | answer | Churn in March 2025 was 0.59%. (matches its row) | 5.3 |
+| How many trials started in 2024? | answer | Trials data starts in August 2026. | 1.3 |
+| What was the trial conversion rate in the first half of 2026? | answer | Trials data starts in August 2026. | 1.5 |
+| How many trials started in August 2026? | answer | In August 2026, 1,180 trials started. | 4.3 |
+| What was churn in March 2025? | answer | Churn in March 2025 was 0.59%. / 27 of 4,561. Churn rate is ... (fallback line) | 7.3 |
+| What share of users signed up on iOS? | answer | 33.17% of users signed up on iOS. / 10,336 of 31,165. The share ... (fallback line) | 5.6 |
+| What share of 2025 signups came from India? | answer | In 2025, 20.44% of signups came from India. / 2,123 of 10,388. Share of signups ... (fallback line) | 6.2 |
+| What share of 2025 signups came from India? (after accepting written-in counts) | answer | In 2025, 20.44% of signups came from India. / 2,123 of 10,388. 10,388 is the total signups in 2025, and 2,123 is the signups from India in 2025. | 6.1 |
+
+Monthly paid churn in 2025 from my SQL (ended of active): January 24 of 4,123 (0.58%), February 17 of 4,318 (0.39%), March 27 of 4,561 (0.59%), April 41 of 4,781 (0.86%), May 30 of 5,019 (0.60%), June 32 of 5,267 (0.61%), July 34 of 5,503 (0.62%), August 34 of 5,724 (0.59%), September 60 of 7,235 (0.83%), October 129 of 7,257 (1.78%), November 134 of 7,329 (1.83%), December 148 of 7,469 (1.98%). Both series wordings matched every month.
+
+The three "fallback line" runs led to the last change: one direct writer call (not an `answer()` call) showed the model writing "10336 of 31165. 31165 is ..." with the numbers in place of the placeholders.

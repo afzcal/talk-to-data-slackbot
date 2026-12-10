@@ -321,3 +321,20 @@ def test_a_query_that_finds_nothing_twice_comes_back_empty_not_as_an_error(local
     assert engine.is_empty(result.value)
     assert len(llm.prompts) == 2
     assert "came back empty" in llm.prompts[1]
+
+
+SHARE_WITH_COUNTS = (
+    'df = execute_sql_query("SELECT COUNT(*) FILTER (WHERE country = \'US\') AS numerator, COUNT(*) AS denominator '
+    'FROM users")\nresult = {"type": "number", "value": df["numerator"].iloc[0] / df["denominator"].iloc[0]}'
+)
+
+
+def test_the_rows_of_the_last_query_come_back_with_the_answer(local_users):
+    local_users(SHARE_WITH_COUNTS)
+    result = engine.run("What share of users are in the US?", ["users"])
+    assert result.kind == "number"
+    assert result.rows.to_dict("records") == [{"numerator": 1, "denominator": 3}]
+
+
+def test_the_notes_ask_a_rate_for_its_counts():
+    assert "numerator and denominator" in build_prompt("What share of users are on iOS?")

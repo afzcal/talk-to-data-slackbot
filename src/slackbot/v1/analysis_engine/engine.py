@@ -46,6 +46,7 @@ PANDASAI_LOG_PATH = REPO_ROOT / "pandasai.log"
 SQL_NOTES = """Notes for the Postgres SQL:
 - Return raw values: counts, sums, averages, and ratios. No ROUND and no multiplying by 100, in SQL or in Python; the bot rounds and formats the numbers.
 - Return a share or rate as a ratio between 0 and 1, and a single value as type number.
+- For a share or rate, have the SQL also return its top and bottom counts, as columns named numerator and denominator next to the ratio; the answer is still the ratio, as type number.
 - Cast to NUMERIC before dividing, e.g. CAST(x AS NUMERIC) / COUNT(*).
 - Group by month with DATE_TRUNC('month', column); never TO_CHAR.
 - Write no SQL comments.
@@ -74,6 +75,8 @@ class EngineResult:
         A short error label (never a connection string or traceback).
     code : str | None
         The Python code PandasAI ran.
+    rows : pandas.DataFrame | None
+        What the last SQL query returned, such as a rate's top and bottom counts.
     """
 
     kind: Kind
@@ -82,6 +85,7 @@ class EngineResult:
     chart_path: str | None = None
     error: str | None = None
     code: str | None = None
+    rows: Any = None
 
 
 EMPTY_HINT = "The answer came back empty (no rows or no value). Check the filters, joins, and date bounds."
@@ -141,10 +145,12 @@ class _RecordingAgent(Agent):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.sql_queries: list[str] = []
+        self.sql_rows: pd.DataFrame | None = None
 
     def _execute_sql_query(self, query: str) -> pd.DataFrame:
         self.sql_queries.append(query)
-        return super()._execute_sql_query(query)
+        self.sql_rows = super()._execute_sql_query(query)
+        return self.sql_rows
 
     def _run(self, code: str):
         """Check and run the code; a single value that is None or NaN comes back as an empty answer.
@@ -152,7 +158,7 @@ class _RecordingAgent(Agent):
         PandasAI's parser rejects such a value (``InvalidOutputValueMismatch``), which would
         turn a query that found nothing into an error.
         """
-        self.sql_queries = []
+        self.sql_queries, self.sql_rows = [], None
         check_code(code)
         result = self.execute_code(code)
         if isinstance(result, dict) and result.get("type") != "plot":
@@ -265,7 +271,7 @@ def build_prompt(question: str, context: str | None = None, output_type: str | N
     return "\n\n".join(parts)
 
 
-def to_result(response: Any, sql_queries: list[str]) -> EngineResult:
+def to_result(response: Any, sql_queries: list[str], rows: pd.DataFrame | None = None) -> EngineResult:
     """Convert a PandasAI response into an ``EngineResult``.
 
     Never calls ``str()`` on a ``ChartResponse``: that opens the image in a viewer.
@@ -274,6 +280,8 @@ def to_result(response: Any, sql_queries: list[str]) -> EngineResult:
     ----------
     response : pandasai.core.response.BaseResponse
     sql_queries : list of str
+    rows : pandas.DataFrame | None
+        What the last query returned.
 
     Returns
     -------
@@ -285,16 +293,16 @@ def to_result(response: Any, sql_queries: list[str]) -> EngineResult:
         return EngineResult(kind="error", value=None, sql=sql, error="ErrorResponse", code=code)
     if isinstance(response, ChartResponse):
         path = os.path.abspath(response.value)
-        return EngineResult(kind="chart", value=path, sql=sql, chart_path=path, code=code)
+        return EngineResult(kind="chart", value=path, sql=sql, chart_path=path, code=code, rows=rows)
     if isinstance(response, DataFrameResponse):
         value = response.value
         if isinstance(value, pd.Series):
             value = value.to_frame()
-        return EngineResult(kind="dataframe", value=value, sql=sql, code=code)
+        return EngineResult(kind="dataframe", value=value, sql=sql, code=code, rows=rows)
     if isinstance(response, NumberResponse):
-        return EngineResult(kind="number", value=response.value, sql=sql, code=code)
+        return EngineResult(kind="number", value=response.value, sql=sql, code=code, rows=rows)
     if isinstance(response, StringResponse):
-        return EngineResult(kind="string", value=response.value, sql=sql, code=code)
+        return EngineResult(kind="string", value=response.value, sql=sql, code=code, rows=rows)
     return EngineResult(kind="error", value=None, sql=sql, error=type(response).__name__, code=code)
 
 
@@ -328,4 +336,4 @@ def run(
             logger.warning("PandasAI failed with %s", type(exc).__name__)
             sql = "\n\n".join(agent.sql_queries) or None
             return EngineResult(kind="error", value=None, sql=sql, error=type(exc).__name__)
-        return to_result(response, agent.sql_queries)
+        return to_result(response, agent.sql_queries, agent.sql_rows)

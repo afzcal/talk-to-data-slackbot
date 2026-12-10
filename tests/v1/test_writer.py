@@ -98,3 +98,44 @@ def test_the_prompt_keeps_table_sentences_short(llm):
     calls = llm({"sentence": "x", "definition": "y"})
     write("q", "SELECT 1", table="a b", columns=["a", "b"])
     assert "at most the top two rows" in calls[0][0]["content"]
+
+
+CHURN_SQL = "SELECT COUNT(*) FILTER (WHERE end_date >= '2025-03-01') AS numerator, COUNT(*) AS denominator FROM subscriptions"
+
+
+def test_a_rate_gets_a_calculation_line_with_both_counts_filled_in_by_python(llm):
+    calls = llm({"sentence": "Churn in March 2025 was {value}.", "definition": "Churn in March 2025.",
+                 "calculation": "{top} of {bottom}. {bottom} is the paid subscriptions active at some point in "
+                                "March 2025, and {top} is the ones that ended in March 2025."})
+    wording = write("What was churn in March 2025?", CHURN_SQL, value="0.59%", counts=(27, 4561))
+    assert wording.calculation == ("27 of 4,561. 4,561 is the paid subscriptions active at some point in March 2025, "
+                                   "and 27 is the ones that ended in March 2025.")
+    user = calls[0][-1]["content"]
+    assert "27" in user and "4561" in user.replace(",", "")
+    assert '"calculation"' in calls[0][0]["content"]
+
+
+def test_a_calculation_line_with_an_invented_number_falls_back_to_the_counts_and_definition(llm):
+    llm({"sentence": "Churn was {value}.", "definition": "Churn in March 2025.",
+         "calculation": "{top} of {bottom}, about 1 in 170."})
+    wording = write("What was churn in March 2025?", CHURN_SQL, value="0.59%", counts=(27, 4561))
+    assert wording.calculation == "27 of 4,561. Churn in March 2025."
+
+
+def test_no_counts_means_no_calculation_line(llm):
+    llm({"sentence": "Revenue was {value}.", "definition": "Cash collected.", "calculation": "{top} of {bottom}."})
+    assert write("Revenue in May 2025?", "SELECT 1", value="$52,700").calculation == ""
+
+
+def test_a_calculation_line_with_the_counts_written_in_is_accepted_with_separators(llm):
+    llm({"sentence": "{value} of users signed up on iOS.", "definition": "All users.",
+         "calculation": "10336 of 31165. 31165 is the total number of users, and 10336 is the ones who signed up on iOS."})
+    wording = write("What share of users signed up on iOS?", "SELECT ...", value="33.17%", counts=(10336, 31165))
+    assert wording.calculation == ("10,336 of 31,165. 31,165 is the total number of users, and 10,336 is the ones "
+                                   "who signed up on iOS.")
+
+
+def test_a_calculation_line_with_other_counts_falls_back(llm):
+    llm({"sentence": "{value}.", "definition": "All users.", "calculation": "10 of 31. 31 is all users."})
+    wording = write("What share of users signed up on iOS?", "SELECT ...", value="33.17%", counts=(10336, 31165))
+    assert wording.calculation == "10,336 of 31,165. All users."
