@@ -2,7 +2,29 @@
 Every builder session keeps this file current: update "Now" and the round checklist after each step, and commit the file with that step's code. Add one line to "Sessions" when you start and when you stop. If a session is cut off, the next one continues from here.
 
 ## Now
-- **Verified-match fix and its follow-up: done** (2026-12-10; the fix from 11:35 to 11:54 ET, the follow-up from 12:06 to 12:11 ET). Nothing is in progress. Rounds 1 to 3 and this fix are written up in `BUILD_NOTES.md` (the fix and its follow-up under "After round 3: verified-match fix").
+- **Review fixes** (started 2026-12-10 14:09 ET, Claude Fable 5.2). A fresh reviewer read the whole v2 build at `02a4be3`, and the owner wants its Critical and Important findings fixed before v2 merges, and nothing else. The review is outside the repo: `/Users/arturof/projects/learning/future_proof_ds_agents/modules/06_talk_to_your_data_slackbot/06_build_slackbot_mvp/reviews/v2/review.md`.
+- Rules, unchanged: stay in this folder (the review is the one file outside it that may be read), never open `.env`, never start Slack, test first, ruff clean, one commit per fix with the Fable 5.2 trailer.
+- Steps (the next one to do is the first unchecked):
+  - [ ] 1. **C1c, check generated code before it runs** (`analysis_engine/pandasai_agent.py`, `SqlRecordingAgent.execute_code`). Reject imports other than pandas, numpy, and datetime; the names open, eval, exec, compile, `__import__`, getattr, globals, and vars; and double-underscore names and attributes. A rejection comes back as an engine error, which uses the bot's one retry.
+  - [ ] 2. **C1b, start the engine with an allowlisted environment** (`env.engine_environment`), in place of "everything except Slack's". The engine's working folder stays the repo root.
+  - [ ] 3. **C1a, no secret leaves in a reply** (in the bot process, where every reply passes). The reply text and its `sql` are searched for every secret value (names with KEY, TOKEN, SECRET, or PASS, plus DB_USER and DB_HOST), and a failure reply goes out instead if one is found.
+  - [ ] 4. **I1, a verified match keeps its own period** (`router._decision`), and the period check doesn't fail it.
+  - [ ] 5. **I2 and Minor 1, routes without terms, chart words, the period line, and the period check:**
+    - A route with neither a metric nor a period isn't sent on as an answer.
+    - A chart word in the typed message gives a chart.
+    - A missing period line is filled from the SQL's bounds, or says "as asked".
+    - The period check accepts correct bounds written other ways (such as `EXTRACT(YEAR ...) = 2024`) instead of matching substrings.
+  - [ ] 6. **I3, one line per series** (`response/formatter.py`, `response/charts.py`): a long frame is pivoted, and two or more series get a line each and a legend, with a test for the long and the wide form.
+  - [ ] 7. **I4, rule checks** (`intake/rules.py`, `analysis_engine/out_of_scope.yaml`): trial-upgrade questions and comparisons such as "Which users churn more, monthly or annual?" pass; requests for the people themselves are still refused.
+  - [ ] 8. **Real runs:** at most 6 `answer()` calls, on practice questions only. One of them is the reviewer's harmless probe from C1 (a column holding `LLM_MODEL`), which must no longer show the setting.
+  - [ ] 9. **Wrap-up:** an "After review" section in `BUILD_NOTES.md`, this log closed, and the report.
+- Left alone on purpose: the review's Minor items 2 to 8 and its Recommendations for the owner.
+- Real `answer()` calls used for the review fixes: 0 of 6.
+- Last commit: see `git log`; this file is committed with each step.
+- Uncommitted changes: none. `.scratch/` (outside git) holds probes and the real-run outputs.
+
+## Verified-match fix, as built
+- **Verified-match fix and its follow-up: done** (2026-12-10; the fix from 11:35 to 11:54 ET, the follow-up from 12:06 to 12:11 ET). Rounds 1 to 3 and this fix are written up in `BUILD_NOTES.md` (the fix and its follow-up under "After round 3: verified-match fix").
 - **The bug** (from the owner's testing): a question asking for a single total was answered with a verified query that breaks the same measure down by a category, and the reply said "Source: verified query". The cause is in `orchestration/router.py`, `_decision`: `checked = by_id(_text(data, "verified_id")) or match(standalone)`. The router model's `verified_id` was trusted and never checked; the strict matcher, `verified.match` (the same words as a verified question, case and punctuation aside), ran only when the model named nothing.
 - **The fix, and nothing more:** `checked = match(standalone)`. The list of verified questions and the `verified_id` key come out of the router's prompt, along with any code that only served them. No change to `verified.yaml`, and no similarity scoring, new fields, or new checks. Anything more goes into the report, not the code.
 - Steps of the fix (all done):
@@ -28,8 +50,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - **Still open** (in `BUILD_NOTES.md`): the router can hand over a rewrite with no metric or period, as in call 2, which leaves a question that isn't worded like a verified one without a definition or period line; and paraphrases of verified questions go to PandasAI.
 - `poetry run python .scratch/check_proposed_typed_match.py` replays four stand-in replies through the router as it was before the follow-up (`match(standalone)`, patched in memory) and as it is now, offline.
 - To ask a question for real: `poetry run python -m slackbot.v2.practice "<question>" …` (a question that isn't a number is asked as typed, each in its own thread). Run with no question, it only warms up, which shows whether OpenAI and the database answer before a call is spent.
-- Last commit: see `git log`; this file is committed with each step.
-- Uncommitted changes: none. `.scratch/` (outside git) holds probes and the real-run outputs.
+- The question log is cleared between phases by whoever runs them: when the review fixes started, `logs/v2_questions.jsonl` held only the reviewer's three real calls.
 
 ## Round 3, as built
 - Round 3 of 3 ran on 2026-12-10 from 10:15 to 11:09 ET. Steps 1 to 9 below are all done. `BUILD_NOTES.md` has the round 3 write-up: what was built, the choices, the 12 real runs, seconds per stage, three replies before and after, problems, and what's left undone.
@@ -112,3 +133,4 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - 2026-12-10 11:35 to 11:54 ET, Claude Fable 5.2: built the verified-match fix (`e49774a`) and wrote it up. 435 tests pass (426 in `tests/v2/`), ruff is clean, and all 4 real `answer()` calls are used. Three came out as expected; the fourth, a question worded exactly like a verified one, went to AI-written SQL because the router rewrote it (see "Open" under "Now"). Stopped with nothing in progress.
 - 2026-12-10 12:06 ET, Claude Fable 5.2: started the follow-up the owner approved: match the message as typed before the router's rewrite. The repo matched this log (clean tree at `6df15d6`).
 - 2026-12-10 12:06 to 12:11 ET, Claude Fable 5.2: built the follow-up (`abccb55`): `checked = match(question) or match(standalone)`, test first. 436 tests pass (427 in `tests/v2/`), ruff is clean, and the one real `answer()` call came from the verified query. Stopped with nothing in progress.
+- 2026-12-10 14:09 ET, Claude Fable 5.2: started the review fixes (C1, I1, I2 with Minor 1, I3, and I4 of the review of `6031095..02a4be3`). The repo matched this log: clean tree at `02a4be3`, 436 tests passing, ruff clean.
