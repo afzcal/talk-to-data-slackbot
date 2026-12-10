@@ -71,6 +71,21 @@ def check_number(answer: str, value: float, tolerance: float = 0) -> bool:
     return any(abs(number - target) <= margin for number in extract_numbers(answer))
 
 
+MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+          "August", "September", "October", "November", "December"]
+# Added for this repo: "Jan 2026", "Jan. 2026", "Sept 2026", and "2026-01" (but not a full
+# date like 2026-01-15), so a text check reads the month the same way however it's written.
+SHORT_MONTH = re.compile(r"(?<![^\W_])(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.?(?=\s+\d{4}\b)", re.IGNORECASE)
+YEAR_MONTH = re.compile(r"(?<![\d-])(\d{4})-(0[1-9]|1[0-2])(?![\d-])")
+
+
+def normalize_months(answer: str) -> str:
+    """Write every month with a year as its full name: "Jan 2026" and "2026-01" become "January 2026"."""
+    full = {m[:3].lower(): m for m in MONTHS}
+    answer = SHORT_MONTH.sub(lambda m: full[m.group(1)[:3].lower()], answer)
+    return YEAR_MONTH.sub(lambda m: f"{MONTHS[int(m.group(2)) - 1]} {m.group(1)}", answer)
+
+
 def check_text(answer: str, any_of: list[str]) -> bool:
     """Pass if any of the terms appears in the answer as whole words."""
     return any(has_phrase(answer, str(term)) for term in any_of)
@@ -88,7 +103,7 @@ def check(entry: dict, answer: str) -> bool:
     if kind == "number":
         return check_number(answer, entry["value"], entry.get("tolerance") or 0)
     if kind == "text":
-        return check_text(answer, entry["any_of"])
+        return check_text(normalize_months(answer), entry["any_of"])
     return check_refusal(answer)
 
 
