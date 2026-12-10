@@ -274,7 +274,9 @@ GOOD_ROWS = (
 def test_the_notes_lay_out_the_months_first_for_a_rate_over_months():
     prompt = build_prompt("Churn by month in 2025")
     assert "(SELECT generate_series(" in prompt
-    assert "never group" in prompt.lower()
+    assert "active at any point in each month, such as churn" in prompt
+    assert "never group rows by one of their own dates" not in prompt
+    assert "trial conversion by start month" in prompt and "keep grouping by that date" in prompt
     assert "start of the month" in prompt
 
 
