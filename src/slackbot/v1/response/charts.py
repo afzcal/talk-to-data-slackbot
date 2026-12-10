@@ -17,7 +17,7 @@ import pandas as pd
 import seaborn as sns
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from matplotlib.ticker import FuncFormatter, PercentFormatter
+from matplotlib.ticker import FuncFormatter, MaxNLocator, PercentFormatter
 
 from slackbot.v1.analysis_engine.semantic_layer import REPO_ROOT
 
@@ -212,6 +212,7 @@ def _draw_bars(ax, df, x, y, hue, unit) -> None:
     ax.spines["bottom"].set_visible(False)
     ax.tick_params(axis="x", length=0)
     ax.set_xlim(0, df.groupby(x)[y].max().max() * 1.2)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
     _value_axis(ax.xaxis, unit, df[y].max())
     ax.set_xlabel(axis_label(y, unit))
     ax.set_ylabel(_pretty(x))
