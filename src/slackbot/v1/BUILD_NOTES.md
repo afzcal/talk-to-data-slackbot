@@ -137,7 +137,7 @@ Times are for `answer()`, after the warm-up unless marked cold. Stages are intak
 | 8 | (again, after the shorter-output change) | 4.02% | 5.18 s (1.89 + 3.29), first call after warm-up |
 | 6 | How many trials started in September 2026? | 893 (and the wrong period note, since fixed) | 6.68 s cold (3.40 + 3.28) |
 
-First call compared with later calls: the warm-up takes 4.6 to 5.5 s at startup. After it, the first question (4.96 s) is about as fast as later ones (3.97 to 4.39 s). Without the warm-up, as in the eval, the first call took 6.68 s; in round 1 a first call took 13.7 to 17.7 s.
+First call compared with later calls: the warm-up takes 4.6 to 5.5 s at startup. After it, the first question (4.96 s) is about as fast as later ones (3.97 to 4.39 s). Without the warm-up, as in the eval, the first call took 6.68 s; in round 1 a first call took 11.5 to 17.7 s.
 
 ### Problems hit
 
