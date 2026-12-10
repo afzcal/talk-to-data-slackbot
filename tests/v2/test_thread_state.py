@@ -1,8 +1,12 @@
+from slackbot.v2.orchestration import thread_state
 from slackbot.v2.orchestration.thread_state import (
     EVENT_TYPE,
     MAX_CHARS,
+    MAX_SQL_CHARS,
+    LastAnswer,
     ThreadState,
     ThreadStateStore,
+    ThreadStore,
     latest_from_replies,
 )
 
@@ -80,3 +84,38 @@ def test_prompt_form_lists_the_fields_only():
         "unit": "percent",
         "shape": "number",
     }
+
+
+def test_the_state_carries_its_label_and_sql_in_metadata_but_not_into_the_prompt():
+    state = ThreadState(metric="signups", definition="d", period="2024", label="signups", sql="SELECT COUNT(*) FROM users")
+    payload = state.to_metadata()["event_payload"]
+    assert (payload["label"], payload["sql"]) == ("signups", "SELECT COUNT(*) FROM users")
+    assert ThreadState.from_metadata(state.to_metadata()) == state
+    assert "sql" not in state.to_prompt() and "label" not in state.to_prompt()
+
+
+def test_long_sql_is_capped_and_metadata_from_round_2_still_reads():
+    assert len(ThreadState(metric="m", definition="d", period="p", sql="x" * 9000).sql) == MAX_SQL_CHARS
+    old = {"event_type": EVENT_TYPE, "event_payload": {"metric": "revenue", "definition": "d", "period": "2025"}}
+    assert ThreadState.from_metadata(old) == ThreadState(metric="revenue", definition="d", period="2025")
+
+
+def test_a_thread_store_remembers_anything_per_thread_and_forgets():
+    store = ThreadStore(max_threads=2)
+    store.set("a", "Do you mean revenue or churn rate?")
+    assert store.pop("a") == "Do you mean revenue or churn rate?"
+    assert store.pop("a") is None and store.get("a") is None
+    store.set("b", False)
+    assert store.get("b") is False
+    assert store.pop(None) is None
+
+
+def test_the_shared_stores_keep_states_answers_pending_questions_and_replied_threads_apart():
+    answer = LastAnswer(result="the result", decision="the decision", sentence="Revenue was $1.", layout="table")
+    thread_state.ANSWERS.set("C1:1", answer)
+    thread_state.PENDING.set("C1:1", "Which metric?")
+    thread_state.REPLIED.set("C1:1", True)
+    assert thread_state.STORE.get("C1:1") is None
+    assert thread_state.ANSWERS.get("C1:1") is answer
+    assert (thread_state.PENDING.get("C1:1"), thread_state.REPLIED.get("C1:1")) == ("Which metric?", True)
+    assert thread_state.ANSWERS.max_threads < thread_state.STORE.max_threads

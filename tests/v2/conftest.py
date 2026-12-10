@@ -29,3 +29,12 @@ def offline(monkeypatch):
     monkeypatch.setattr(litellm, "completion", blocked)
     monkeypatch.setattr(pandasai_litellm.litellm, "completion", blocked)
     monkeypatch.setattr(process, "ENGINE", NoEngine())
+
+
+@pytest.fixture(autouse=True)
+def fresh_thread_memory(monkeypatch):
+    """Each test starts with empty thread stores."""
+    from slackbot.v2.orchestration import thread_state
+
+    for name in ("STORE", "ANSWERS", "PENDING", "REPLIED"):
+        monkeypatch.setattr(thread_state, name, thread_state.ThreadStore(getattr(thread_state, name).max_threads))

@@ -230,8 +230,8 @@ class Decision:
     layout: str = "any"
     tokens: int = 0
 
-    def state(self) -> ThreadState:
-        """Return what this answer settles, for the thread's next question."""
+    def state(self, sql: str | None = None) -> ThreadState:
+        """Return what this answer settles, for the thread's next question, with the SQL behind it."""
         return ThreadState(
             metric=self.metric,
             definition=self.definition,
@@ -239,6 +239,8 @@ class Decision:
             filters=self.filters,
             unit=self.unit,
             shape=self.shape,
+            label=self.label,
+            sql=sql or "",
         )
 
 
