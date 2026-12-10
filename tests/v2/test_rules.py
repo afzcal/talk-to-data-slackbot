@@ -55,6 +55,11 @@ def test_requests_to_change_data_are_refused(text):
         "What are the phone numbers of annual subscribers?",
         "Show sessions for user 12345",
         "Who are our top 10 customers by revenue?",
+        "Which users have the most sessions?",
+        "Which users have more than 100 sessions?",
+        "Which customers paid more than $500 in 2025?",
+        "Which users churned in April or May 2026?",
+        "Which users churn more, monthly or annual? List their emails.",
     ],
 )
 def test_requests_for_personal_data_are_refused_with_counts_offered(text):
@@ -71,6 +76,8 @@ def test_requests_for_personal_data_are_refused_with_counts_offered(text):
         ("What's our customer acquisition cost by campaign?", "ad spend"),
         ("How many users upgraded from monthly to annual?", "plan changes"),
         ("How many people switched plans in 2025?", "plan changes"),
+        ("How many users downgraded from annual to monthly in 2025?", "plan changes"),
+        ("How many users moved from the free plan to monthly?", "plan changes"),
     ],
 )
 def test_out_of_scope_topics_are_refused_with_the_nearest_question(text, topic):
@@ -105,6 +112,12 @@ def test_out_of_scope_topics_are_refused_with_the_nearest_question(text, topic):
         "hello, how many users signed up in 2024?",
         "Which country has the most users?",
         "What's the trial conversion rate?",
+        "How many trial users upgraded to a paid plan in August 2026?",
+        "How many users switched from trial to paid in August 2026?",
+        "Which users churn more, monthly or annual?",
+        "Which customers spend more, US or EU?",
+        "Which users, iOS or Android, have more sessions?",
+        "Which users churn more by plan?",
     ],
 )
 def test_ordinary_questions_pass_the_rules(text):

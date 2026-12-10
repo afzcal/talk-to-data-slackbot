@@ -91,7 +91,6 @@ PERSONAL_DATA = (
         r"(?!\s*(?:count|counts|number|numbers|total|totals|by|per|breakdown|share|split|trend|over))",
         re.IGNORECASE,
     ),
-    re.compile(rf"^(?:which|who)\s+(?:of\s+(?:our|the)\s+)?{PEOPLE}\b", re.IGNORECASE),
     re.compile(rf"^who\s+(?:are|were|is|was)\b.*\b{PEOPLE}\b", re.IGNORECASE),
     re.compile(rf"\btop\s+\d+\s+{PEOPLE}\b", re.IGNORECASE),
     re.compile(
@@ -99,6 +98,12 @@ PERSONAL_DATA = (
         re.IGNORECASE,
     ),
 )
+# "Which users ...?" asks for the people themselves, unless it compares groups of them with a comparative and
+# names the groups: "Which users churn more, monthly or annual?". "More than 100 sessions" picks people, and so
+# does a superlative ("Which users have the most sessions?").
+WHICH_PEOPLE = re.compile(rf"^(?:which|who)\s+(?:of\s+(?:our|the)\s+)?{PEOPLE}\b", re.IGNORECASE)
+COMPARATIVE = re.compile(r"\b(?:more|less|fewer|higher|lower)\b(?!\s+than\s+\$?\d)", re.IGNORECASE)
+GROUPS = re.compile(r"\b(?:or|vs|versus)\b|\b(?:by|per)\s+\w+", re.IGNORECASE)
 
 GREETING_WORDS = {
     "hi", "hello", "hey", "hiya", "howdy", "yo", "there", "good", "morning", "afternoon", "evening",
@@ -215,10 +220,11 @@ def check(question: str) -> RuleResult | None:
         return None
     if any(p.search(text) for p in CHANGE_DATA):
         return RuleResult("refuse", "change_data", CHANGE_DATA_TEXT)
-    if any(p.search(text) for p in PERSONAL_DATA):
+    compares_groups = bool(COMPARATIVE.search(text) and GROUPS.search(text))
+    if any(p.search(text) for p in PERSONAL_DATA) or (WHICH_PEOPLE.search(text) and not compares_groups):
         return RuleResult("refuse", "personal_data", PERSONAL_DATA_TEXT)
     for topic in load_out_of_scope():
-        if any(p.search(text) for p in topic.patterns):
+        if any(p.search(text) for p in topic.patterns) and not any(p.search(text) for p in topic.exempt):
             reply = f"Beam's data doesn't cover {topic.topic}: {topic.reason} The nearest question I can answer: “{topic.nearest}”"
             return RuleResult("refuse", f"out_of_scope:{topic.topic}", reply)
     return None

@@ -1,6 +1,7 @@
 # What Beam's data doesn't cover, part of v2's semantic layer (docs/design_v2.md).
 # Rule checks refuse these before any LLM call and offer the nearest question the bot can answer.
-# patterns are case-insensitive regular expressions matched anywhere in the question.
+# patterns are case-insensitive regular expressions matched anywhere in the question;
+# a question that also matches one of the topic's exempt patterns isn't refused for it.
 - topic: refunds
   patterns:
     - '\brefund'
@@ -29,5 +30,7 @@
     - '\bplan (changes?|switch(es)?|migrations?)\b'
     - '\bchang(e|ed|es|ing) (their |of )?plans?\b'
     - '\bmoved? from (the )?(free|monthly|annual)\b'
+  exempt:
+    - '\btrials?\b'  # a trial that becomes paid is a trial conversion, which is recorded
   reason: each user has a single subscription row, so moves between plans aren't recorded.
   nearest: How many new paid subscriptions started in August 2026, by plan?

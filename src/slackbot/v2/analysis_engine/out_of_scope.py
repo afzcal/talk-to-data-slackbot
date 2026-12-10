@@ -20,6 +20,9 @@ class OutOfScopeTopic:
         Short name, e.g. "refunds".
     patterns : tuple of re.Pattern
         Case-insensitive patterns that mark a question as about this topic.
+    exempt : tuple of re.Pattern
+        Patterns that take a question back out of the topic, e.g. a trial
+        word for plan changes, since trial conversion is recorded.
     reason : str
         Why the data isn't there, as a sentence fragment.
     nearest : str
@@ -30,6 +33,7 @@ class OutOfScopeTopic:
     patterns: tuple[re.Pattern, ...]
     reason: str
     nearest: str
+    exempt: tuple[re.Pattern, ...] = ()
 
 
 @functools.cache
@@ -48,6 +52,7 @@ def load_out_of_scope() -> tuple[OutOfScopeTopic, ...]:
             patterns=tuple(re.compile(p, re.IGNORECASE) for p in entry["patterns"]),
             reason=entry["reason"],
             nearest=entry["nearest"],
+            exempt=tuple(re.compile(p, re.IGNORECASE) for p in entry.get("exempt", ())),
         )
         for entry in entries
     )
