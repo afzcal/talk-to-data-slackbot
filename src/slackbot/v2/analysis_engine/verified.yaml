@@ -1,0 +1,209 @@
+# v2's verified questions: question and SQL pairs whose answers were checked against the course database.
+# Change them only through version control. Check them all with:
+#   poetry run python -m slackbot.v2.analysis_engine.verified
+# The SQL follows AGENTS.md's rules and returns raw values; rounding and percentages happen in Python.
+# The first four come from docs/inputs/checked_questions.md (Module 05, rechecked 2026-12-09).
+- id: trial_conversion_rate
+  question: What is the trial conversion rate?
+  metric: trial_conversion_rate
+  period: trials whose 14 days ended by 24 September 2026
+  sql: >-
+    SELECT CAST(COUNT(*) FILTER (WHERE outcome = 'converted') AS NUMERIC) / COUNT(*) AS trial_conversion_rate,
+    COUNT(*) FILTER (WHERE outcome = 'converted') AS converted_trials, COUNT(*) AS finished_trials
+    FROM trials WHERE ends_at < '2026-09-25'
+  expected:
+    - {trial_conversion_rate: 0.53316, converted_trials: 828, finished_trials: 1553}
+- id: revenue_by_plan_2025
+  question: How much revenue did each plan bring in during 2025?
+  metric: revenue
+  period: '2025'
+  sql: >-
+    SELECT s.plan, SUM(p.amount_usd) AS revenue_usd FROM payments p
+    JOIN subscriptions s ON s.subscription_id = p.subscription_id
+    WHERE p.payment_date >= '2025-01-01' AND p.payment_date < '2026-01-01'
+    GROUP BY s.plan ORDER BY revenue_usd DESC
+  expected:
+    - {plan: monthly, revenue_usd: 487440}
+    - {plan: annual, revenue_usd: 205500}
+- id: churn_rate_2026_06
+  question: What was the monthly churn rate for paid plans in June 2026?
+  metric: churn_rate
+  period: June 2026
+  sql: >-
+    SELECT CAST(COUNT(*) FILTER (WHERE end_date >= '2026-06-01' AND end_date < '2026-07-01') AS NUMERIC) / COUNT(*)
+    AS churn_rate, COUNT(*) FILTER (WHERE end_date >= '2026-06-01' AND end_date < '2026-07-01') AS churned_subscriptions,
+    COUNT(*) AS active_subscriptions
+    FROM subscriptions WHERE plan IN ('monthly', 'annual') AND start_date < '2026-07-01'
+    AND (end_date IS NULL OR end_date >= '2026-06-01')
+  expected:
+    - {churn_rate: 0.040983, churned_subscriptions: 322, active_subscriptions: 7857}
+- id: churn_rate_month_start_2026_06
+  question: What share of the paid subscriptions active at the start of June 2026 churned that month?
+  metric: churn_rate_month_start
+  period: June 2026
+  sql: >-
+    SELECT CAST(COUNT(*) FILTER (WHERE end_date >= '2026-06-01' AND end_date < '2026-07-01') AS NUMERIC) / COUNT(*)
+    AS churn_rate_month_start, COUNT(*) FILTER (WHERE end_date >= '2026-06-01' AND end_date < '2026-07-01')
+    AS churned_subscriptions, COUNT(*) AS subscriptions_at_start
+    FROM subscriptions WHERE plan IN ('monthly', 'annual') AND start_date < '2026-06-01'
+    AND (end_date IS NULL OR end_date >= '2026-06-01')
+  expected:
+    - {churn_rate_month_start: 0.042150, churned_subscriptions: 320, subscriptions_at_start: 7592}
+- id: churn_rate_2026_04
+  question: What was the monthly churn rate for paid plans in April 2026?
+  metric: churn_rate
+  period: April 2026
+  sql: >-
+    SELECT CAST(COUNT(*) FILTER (WHERE end_date >= '2026-04-01' AND end_date < '2026-05-01') AS NUMERIC) / COUNT(*)
+    AS churn_rate, COUNT(*) FILTER (WHERE end_date >= '2026-04-01' AND end_date < '2026-05-01') AS churned_subscriptions,
+    COUNT(*) AS active_subscriptions
+    FROM subscriptions WHERE plan IN ('monthly', 'annual') AND start_date < '2026-05-01'
+    AND (end_date IS NULL OR end_date >= '2026-04-01')
+  expected:
+    - {churn_rate: 0.040185, churned_subscriptions: 322, active_subscriptions: 8013}
+- id: churn_rate_2026_05
+  question: What was the monthly churn rate for paid plans in May 2026?
+  metric: churn_rate
+  period: May 2026
+  sql: >-
+    SELECT CAST(COUNT(*) FILTER (WHERE end_date >= '2026-05-01' AND end_date < '2026-06-01') AS NUMERIC) / COUNT(*)
+    AS churn_rate, COUNT(*) FILTER (WHERE end_date >= '2026-05-01' AND end_date < '2026-06-01') AS churned_subscriptions,
+    COUNT(*) AS active_subscriptions
+    FROM subscriptions WHERE plan IN ('monthly', 'annual') AND start_date < '2026-06-01'
+    AND (end_date IS NULL OR end_date >= '2026-05-01')
+  expected:
+    - {churn_rate: 0.043588, churned_subscriptions: 346, active_subscriptions: 7938}
+- id: signups_2024
+  question: How many users signed up in 2024?
+  metric: signups
+  period: '2024'
+  sql: >-
+    SELECT COUNT(*) AS signups FROM users WHERE signup_date >= '2024-01-01' AND signup_date < '2025-01-01'
+  expected:
+    - {signups: 6014}
+- id: revenue_2026_03
+  question: What was our total revenue in March 2026?
+  metric: revenue
+  period: March 2026
+  sql: >-
+    SELECT SUM(amount_usd) AS revenue_usd FROM payments
+    WHERE payment_date >= '2026-03-01' AND payment_date < '2026-04-01'
+  expected:
+    - {revenue_usd: 91632}
+- id: india_share
+  question: What share of our users are in India?
+  metric: user_share_india
+  period: all users through 24 September 2026
+  sql: >-
+    SELECT CAST(COUNT(*) FILTER (WHERE country = 'India') AS NUMERIC) / COUNT(*) AS share_of_users,
+    COUNT(*) FILTER (WHERE country = 'India') AS india_users, COUNT(*) AS all_users FROM users
+  expected:
+    - {share_of_users: 0.200160, india_users: 6238, all_users: 31165}
+- id: avg_session_minutes_2025
+  question: What was the average session length in minutes in 2025?
+  metric: average_session_length
+  period: '2025'
+  sql: >-
+    SELECT AVG(duration_minutes) AS average_minutes, COUNT(*) AS sessions FROM sessions
+    WHERE session_date >= '2025-01-01' AND session_date < '2026-01-01'
+  expected:
+    - {average_minutes: 10.511059, sessions: 1543016}
+- id: signups_by_device
+  question: Which device type do most users sign up on?
+  metric: signups
+  period: all users through 24 September 2026
+  sql: >-
+    SELECT device_type, COUNT(*) AS users FROM users GROUP BY device_type ORDER BY users DESC
+  expected:
+    - {device_type: Web, users: 10466}
+    - {device_type: Android, users: 10363}
+    - {device_type: iOS, users: 10336}
+- id: trials_started_2026_09
+  question: How many trials started in September 2026?
+  metric: trials_started
+  period: September 2026 (through the 24th, when the data ends)
+  sql: >-
+    SELECT COUNT(*) AS trials_started FROM trials WHERE started_at >= '2026-09-01' AND started_at < '2026-10-01'
+  expected:
+    - {trials_started: 893}
+- id: revenue_by_method_2024
+  question: How much revenue came from each payment method in 2024?
+  metric: revenue
+  period: '2024'
+  sql: >-
+    SELECT method AS payment_method, SUM(amount_usd) AS revenue_usd FROM payments
+    WHERE payment_date >= '2024-01-01' AND payment_date < '2025-01-01'
+    GROUP BY method ORDER BY revenue_usd DESC
+  expected:
+    - {payment_method: card, revenue_usd: 185530}
+    - {payment_method: paypal, revenue_usd: 76960}
+    - {payment_method: google_pay, revenue_usd: 57050}
+    - {payment_method: apple_pay, revenue_usd: 55690}
+- id: monthly_revenue_2025
+  question: What was our revenue in each month of 2025?
+  metric: revenue
+  period: '2025'
+  sql: >-
+    SELECT DATE_TRUNC('month', payment_date) AS month, SUM(amount_usd) AS revenue_usd FROM payments
+    WHERE payment_date >= '2025-01-01' AND payment_date < '2026-01-01' GROUP BY 1 ORDER BY 1
+  expected:
+    - {month: '2025-01-01', revenue_usd: 40690}
+    - {month: '2025-02-01', revenue_usd: 43040}
+    - {month: '2025-03-01', revenue_usd: 50920}
+    - {month: '2025-04-01', revenue_usd: 49490}
+    - {month: '2025-05-01', revenue_usd: 52700}
+    - {month: '2025-06-01', revenue_usd: 53730}
+    - {month: '2025-07-01', revenue_usd: 57020}
+    - {month: '2025-08-01', revenue_usd: 59920}
+    - {month: '2025-09-01', revenue_usd: 93980}
+    - {month: '2025-10-01', revenue_usd: 61140}
+    - {month: '2025-11-01', revenue_usd: 62790}
+    - {month: '2025-12-01', revenue_usd: 67520}
+- id: active_users_2026_08
+  question: How many monthly active users did we have in August 2026?
+  metric: active_users
+  period: August 2026
+  sql: >-
+    SELECT COUNT(DISTINCT user_id) AS active_users FROM sessions
+    WHERE session_date >= '2026-08-01' AND session_date < '2026-09-01'
+  expected:
+    - {active_users: 25088}
+- id: new_paid_subscriptions_2026_08
+  question: How many new paid subscriptions started in August 2026?
+  metric: new_paid_subscriptions
+  period: August 2026
+  sql: >-
+    SELECT COUNT(*) AS new_paid_subscriptions FROM subscriptions
+    WHERE plan IN ('monthly', 'annual') AND start_date >= '2026-08-01' AND start_date < '2026-09-01'
+  expected:
+    - {new_paid_subscriptions: 460}
+- id: active_paid_subscriptions_2026_08
+  question: How many paid subscriptions were active in August 2026?
+  metric: active_paid_subscriptions
+  period: August 2026
+  sql: >-
+    SELECT COUNT(*) AS active_paid_subscriptions FROM subscriptions
+    WHERE plan IN ('monthly', 'annual') AND start_date < '2026-09-01' AND (end_date IS NULL OR end_date >= '2026-08-01')
+  expected:
+    - {active_paid_subscriptions: 8377}
+- id: months_of_data
+  question: How many months of data do we have?
+  metric: months_of_data
+  period: all data through 24 September 2026
+  sql: >-
+    SELECT COUNT(DISTINCT DATE_TRUNC('month', signup_date)) AS months, MIN(signup_date) AS first_signup,
+    MAX(signup_date) AS last_signup FROM users
+  expected:
+    - {months: 57, first_signup: '2022-01-01', last_signup: '2026-09-24'}
+- id: signups_by_country_2025
+  question: How many users signed up in each market in 2025?
+  metric: signups
+  period: '2025'
+  sql: >-
+    SELECT country AS market, COUNT(*) AS signups FROM users
+    WHERE signup_date >= '2025-01-01' AND signup_date < '2026-01-01' GROUP BY country ORDER BY signups DESC
+  expected:
+    - {market: US, signups: 4147}
+    - {market: India, signups: 2123}
+    - {market: EU, signups: 2074}
+    - {market: Rest, signups: 2044}

@@ -20,5 +20,6 @@ def offline(monkeypatch):
         raise RuntimeError("a test tried to call the real LLM")
 
     monkeypatch.setattr(env, "load", lambda: None)
+    monkeypatch.setattr(env, "load_engine_env", lambda: None)
     monkeypatch.setattr(litellm, "completion", blocked)
     monkeypatch.setattr(pandasai_litellm.litellm, "completion", blocked)

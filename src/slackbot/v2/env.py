@@ -9,9 +9,10 @@ since Slack handlers run in worker threads.
 import functools
 import os
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 DEFAULT_MODEL = "gpt-4.1-mini"
+ENGINE_KEYS = ("DB_", "OPENAI_", "LLM_MODEL")
 
 
 def library_defaults() -> None:
@@ -30,3 +31,19 @@ def load() -> None:
 def llm_model() -> str:
     """Return the model the router and PandasAI use."""
     return os.environ.get("LLM_MODEL") or DEFAULT_MODEL
+
+
+@functools.cache
+def load_engine_env() -> None:
+    """Load only the engine's settings from ``.env``: the ``DB_*`` and ``OPENAI_*`` variables and ``LLM_MODEL``.
+
+    The engine process never sees a Slack token, even though ``.env`` holds them.
+    """
+    for name, value in dotenv_values(find_dotenv()).items():
+        if name.startswith(ENGINE_KEYS) and value is not None:
+            os.environ.setdefault(name, value)
+
+
+def engine_environment(environ: dict) -> dict:
+    """Return a copy of ``environ`` without any Slack variable, for the engine process."""
+    return {name: value for name, value in environ.items() if "SLACK" not in name.upper()}
