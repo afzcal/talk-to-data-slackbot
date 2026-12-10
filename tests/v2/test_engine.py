@@ -462,3 +462,10 @@ def test_a_failed_verified_query_is_an_error_result(monkeypatch):
 def test_requests_survive_the_trip_between_processes():
     request = EngineRequest("q", "churn_rate", "d", "April 2026", ("paid plans",), "table", "churn_rate_2026_04", "why", "2026-04-01", "2026-05-01")
     assert engine.request_from_dict(json.loads(json.dumps(engine.request_to_dict(request)))) == request
+
+
+def test_the_prompt_says_to_lay_out_the_months_first_for_a_measure_of_each_month():
+    prompt = build_prompt(EngineRequest("churn by month in 2025", "churn_rate", period="2025", shape="table"))
+    assert "generate_series" in prompt
+    assert "never group them by one of their own dates" in prompt
+    assert "September 2026" in prompt

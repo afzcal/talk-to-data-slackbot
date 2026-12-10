@@ -36,6 +36,13 @@ last day: the date columns are timestamps.
 - Return raw values: no ROUND and no multiplying by 100 in SQL. Return a rate or share as a ratio between 0 and 1.
 - No -- comments.
 - Keep it to one compact query: prefer COUNT(*) FILTER (WHERE ...) to CTEs.
+- For a measure of each month of a period, lay out the months first, one row per month: FROM \
+generate_series(DATE 'first month', DATE 'last month', INTERVAL '1 month') AS m(month), ending no later than \
+September 2026 (the data ends on 2026-09-24). Then join the rows to each month by the measure's own definition. \
+Something that lasts over time, such as a subscription, counts in every month it was active (started before the \
+next month's 1st, and no end or an end on or after the month's 1st), and an end or other event counts in the month \
+its date falls in. Never filter such rows to the period on their start or end dates, and never group them by one of \
+their own dates.
 Keep the Python short (run the query, then set result) and reply with the code only."""
 
 RESULT_RULES = {

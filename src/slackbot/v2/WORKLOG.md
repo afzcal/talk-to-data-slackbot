@@ -6,7 +6,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - Started from a clean tree at `8666a54`, 580 tests passing, ruff clean.
 - Rules: stay in this folder, never open `.env`, never start Slack, don't change `semantic_layer/`, test first, one commit per fix, at most 16 real `answer()` calls on the brief's check questions.
 - Steps, in the owner's order (the next one to do is the first unchecked):
-  - [ ] 1. **Monthly churn series** (brief fix 1): lay out the months first (`generate_series`), count all paid subscriptions against each month, no months after the data ends.
+  - [x] 1. **Monthly churn series** (brief fix 1). Done, test first: `engine.SQL_RULES` tells PandasAI to lay out the months first (`generate_series`, ending no later than September 2026), count anything that lasts over time in every month it was active and an end in the month it falls in, and never filter such rows to the period or group them by their own dates. `periods.bounds` reads a `generate_series` of months as the query's bounds (from its first value to a step past its last), so the period check doesn't send a correct series back with "bound it from ..." (that retry would invite the old filter). `dates.drop_after_data` (called in `formatter.present`) leaves out rows of a monthly series after September 2026. No change to `semantic_layer/`. My own SQL for 2025 is in `.scratch/r4_churn_2025.txt` (January 0.58% ... December 1.98%; 4,123 to 7,469 active). Real check: step 6.
   - [ ] 2. **A signup year is a filter, not the period** (brief fix 4).
   - [ ] 3. **Quartiles and percentiles over users are answered** (brief fix 3).
   - [ ] 4. **Data-start answer, and "none found"** (brief fix 2).

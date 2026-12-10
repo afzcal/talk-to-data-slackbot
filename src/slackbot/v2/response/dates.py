@@ -78,3 +78,11 @@ def split_partial_month(frame: pd.DataFrame) -> tuple[pd.DataFrame, str]:
     if complete.all():
         return frame, PARTIAL_NOTE if found.max() == LAST_COMPLETE_MONTH else ""
     return frame[complete].reset_index(drop=True), PARTIAL_NOTE
+
+
+def drop_after_data(frame: pd.DataFrame) -> pd.DataFrame:
+    """Leave out the rows of a monthly series dated after the month the data ends in, which hold nothing yet."""
+    found = as_dates(frame.iloc[:, 0]) if frame.shape[1] and len(frame) > 1 else None
+    if found is None or not is_month_starts(found):
+        return frame
+    return frame[(found.isna() | (found <= PARTIAL_MONTH)).to_numpy()].reset_index(drop=True)

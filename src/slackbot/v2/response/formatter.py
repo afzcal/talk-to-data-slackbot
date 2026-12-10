@@ -293,7 +293,7 @@ def present(result: EngineResult, decision: Decision, layout: str | None = None)
         return Shown(text=strip_links(value))
     if result.kind != "dataframe":
         value = pd.DataFrame({decision.metric or "value": [value]})
-    frame = value.reset_index(drop=True)
+    frame = dates.drop_after_data(value.reset_index(drop=True))
     if layout is None:
         layout = "chart" if decision.shape == "chart" else "plain" if len(frame) == 1 else "table"
     note = ""
