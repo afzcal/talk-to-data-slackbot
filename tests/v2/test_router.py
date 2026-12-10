@@ -418,3 +418,31 @@ def test_summaries_over_users_are_answered_and_only_rows_about_users_are_refused
     assert "Summaries over users are fine" in prompt
     assert "counts, averages, medians, percentiles, and quartiles" in prompt
     assert "rows about named or listed users" in prompt
+
+
+def _reply(**terms):
+    return lambda messages: json.dumps({"action": "answer"} | terms)
+
+
+@pytest.mark.parametrize(
+    ("question", "terms"),
+    [
+        ("How many trials started in 2024?", {"metric": "trials_started", "period": "2024", "period_start": "2024-01-01", "period_end": "2025-01-01"}),
+        (
+            "What was the trial conversion rate in the first half of 2026?",
+            {"metric": "trial_conversion_rate", "period": "January to June 2026", "period_start": "2026-01-01", "period_end": "2026-07-01"},
+        ),
+        ("How many trials were canceled in 2025?", {"metric": "canceled_trials", "table": "trials", "period": "2025", "period_start": "2025-01-01", "period_end": "2026-01-01"}),
+    ],
+)
+def test_a_period_before_its_tables_data_starts_gets_the_data_start_sentence(question, terms):
+    decision = route(question, complete=_reply(**terms))
+    assert (decision.action, decision.text) == ("refuse", "Trials data starts in August 2026.")
+
+
+def test_a_period_that_reaches_the_data_is_answered():
+    terms = {"metric": "trials_started", "period": "August 2026", "period_start": "2026-08-01", "period_end": "2026-09-01"}
+    assert route("How many trials started in August 2026?", complete=_reply(**terms)).action == "answer"
+    terms = {"metric": "signups", "period": "2021", "period_start": "2021-01-01", "period_end": "2022-01-01"}
+    assert route("How many users signed up in 2021?", complete=_reply(**terms)).text == "Users data starts in January 2022."
+    assert 'A period before a table\'s data starts is still "answer"' in " ".join(router.SYSTEM_PROMPT.split())

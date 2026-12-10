@@ -467,3 +467,12 @@ def test_warm_up_loads_the_router_and_the_engine(monkeypatch):
     monkeypatch.setattr(engine, "warm_up", lambda: calls.append("engine"))
     assert bot.warm_up() >= 0
     assert calls == ["router", "engine"]
+
+
+def test_a_query_that_really_finds_nothing_says_none_found_not_the_error(monkeypatch):
+    empty = EngineResult("dataframe", pd.DataFrame({"revenue_usd": [None]}), "SELECT SUM(amount_usd) AS revenue_usd FROM payments")
+    Fakes(monkeypatch, decision=REVENUE, results=[empty])
+    reply = bot.answer("How much revenue came from each payment method in 2024?")
+    assert reply["route"] == "answer"
+    assert reply["text"].startswith("None found: the query came back empty.")
+    assert "Period: 2024." in reply["text"] and "I'm not showing it" not in reply["text"]

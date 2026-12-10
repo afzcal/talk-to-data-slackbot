@@ -251,7 +251,10 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
     record["tokens"]["engine"] = engine_tokens
     with stages.stage("response"):
         failed = [check for check in outcome if not check.ok]
-        if result.kind == "error" or failed:
+        if result.kind != "error" and [check.name for check in failed] == ["not_empty"]:
+            # Empty twice is an answer, not a broken query.
+            reply = formatter.none_found(decision, result)
+        elif result.kind == "error" or failed:
             reply = formatter.failure_reply(result, failed)
         else:
             try:

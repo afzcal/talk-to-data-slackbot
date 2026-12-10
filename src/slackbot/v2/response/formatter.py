@@ -67,6 +67,7 @@ CHECK_REASONS = {
     "period": "the query didn't cover the period you asked about",
     "no_personal_columns": "it included ID or contact columns, which I don't share",
 }
+NONE_FOUND_TEXT = "None found: the query came back empty."
 SECRET_REASON = "it held one of my own keys or logins, which I never share"
 LIMIT_ERRORS = re.compile(r"statement timeout|QueryCanceled|EngineTimeout|RateLimit|rate limit|ContextWindow", re.IGNORECASE)
 OUTAGE_ERRORS = re.compile(
@@ -480,6 +481,12 @@ def failure_reply(result: EngineResult, failed: list[Check]) -> BotReply:
         reasons = [CHECK_REASONS.get(check.name, "it didn't pass a check") for check in failed]
         text = CHECK_TEXT.format(reasons=" and ".join(reasons) or "it didn't pass my checks")
     return BotReply(text=text, route="error", sql=result.sql, chart_path=None)
+
+
+def none_found(decision: Decision, result: EngineResult) -> BotReply:
+    """Write the reply for a query that ran and really found nothing, twice: say so, with the footer."""
+    text = f"{NONE_FOUND_TEXT}\n{footer(decision, result)}"
+    return BotReply(text=text, route="answer", sql=result.sql, chart_path=None)
 
 
 def secret_reply() -> BotReply:
