@@ -2,11 +2,29 @@
 Every builder session keeps this file current: update "Now" and the round checklist after each step, and commit the file with that step's code. Add one line to "Sessions" when you start and when you stop. If a session is cut off, the next one continues from here.
 
 ## Now
-- Round: 3 of 3 (started 2026-12-10 10:15 ET). **The round is built; nothing is in progress.** What's left is the owner's Slack test.
-- Real answer() calls used this round: 12 of 12. Batch 1: questions 8, 11, "can you reformat that" and "sql" in question 8's thread (neither reaches OpenAI or the database, counted anyway), and 2. Batch 2: 9, 5, 7, and 10. Batch 3: 5 again (after a fix) and 6. Last call: 2 with the final code. Outputs: `.scratch/real_run_r3_batch1.txt` to `batch4.txt`; `logs/v2_questions.jsonl` holds exactly these 12. A dry run of all 19 verified questions with no OpenAI call (`.scratch/dry_run.py`) doesn't count.
+- **Verified-match fix**, one small fix after round 3 (started 2026-12-10 11:35 ET). Rounds 1 to 3 are finished and written up in `BUILD_NOTES.md`.
+- **The bug** (from the owner's testing): a question asking for a single total was answered with a verified query that breaks the same measure down by a category, and the reply said "Source: verified query". The cause is in `orchestration/router.py`, `_decision`: `checked = by_id(_text(data, "verified_id")) or match(standalone)`. The router model's `verified_id` was trusted and never checked; the strict matcher, `verified.match` (the same words as a verified question, case and punctuation aside), ran only when the model named nothing.
+- **The fix, and nothing more:** `checked = match(standalone)`. The list of verified questions and the `verified_id` key come out of the router's prompt, along with any code that only served them. No change to `verified.yaml`, and no similarity scoring, new fields, or new checks. Anything more goes into the report, not the code.
+- Steps (the next one to do is the first unchecked):
+  - [x] 1. **Start.** Read this log, `AGENTS.md`, `router.py`, and `verified.py`. The tree was clean at `9877a6f`, 432 tests passed, and ruff was clean.
+  - [ ] 2. **Tests first,** offline, with a stand-in router reply (`tests/v2/test_router.py`, `tests/v2/test_bot.py`), and see the new ones fail:
+    - A near miss gets no verified query even when the router names one: for "How many users signed up in 2025?", a router reply naming `signups_by_country_2025` ("How many users signed up in each market in 2025?") gives a decision, and an engine request, with no verified id.
+    - The exact wording of a verified question, with different case and punctuation, still matches.
+    - A follow-up that the router rewrites word for word into a verified question still matches.
+  - [ ] 3. **Fix `router.py`** as above, until `poetry run pytest -q` passes and `poetry run ruff check src tests` is clean. Commit the tests and the fix together.
+  - [ ] 4. **Real check:** at most 4 `answer()` calls, exactly these questions, noting for each whether the reply came from the verified query or model-written SQL:
+    - "How many users signed up in 2025?" (expect model-written SQL and one total; the four markets in `verified.yaml` add up to 10,388)
+    - "How much revenue did each plan bring in during 2025?" (expect the verified query)
+    - "What was our total revenue in March 2026?" (expect the verified query)
+    - "What was the monthly churn rate for paid plans in April 2026?" (expect the verified query)
+  - [ ] 5. **Wrap-up:** tests and ruff pass, commits made, this log closed ("Now" and "Sessions"), and a short "After round 3: verified-match fix" section in `BUILD_NOTES.md`.
+- Real `answer()` calls used for this fix: 0 of 4. Run them with `poetry run python -m slackbot.v2.practice "<question>" …` (a question that isn't a number is asked as typed, each in its own thread). Running it with no question only warms up, which shows whether OpenAI and the database answer before a call is spent.
 - Last commit: see `git log`; this file is committed with each step.
 - Uncommitted changes: none. `.scratch/` (outside git) holds probes and the real-run outputs.
-- Steps 1 to 9 below are all done. `BUILD_NOTES.md` has the round 3 write-up: what was built, the choices, the 12 real runs, seconds per stage, three replies before and after, problems, and what's left undone.
+
+## Round 3, as built
+- Round 3 of 3 ran on 2026-12-10 from 10:15 to 11:09 ET. Steps 1 to 9 below are all done. `BUILD_NOTES.md` has the round 3 write-up: what was built, the choices, the 12 real runs, seconds per stage, three replies before and after, problems, and what's left undone.
+- Real answer() calls used in round 3: 12 of 12. Batch 1: questions 8, 11, "can you reformat that" and "sql" in question 8's thread (neither reaches OpenAI or the database, counted anyway), and 2. Batch 2: 9, 5, 7, and 10. Batch 3: 5 again (after a fix) and 6. Last call: 2 with the final code. Outputs: `.scratch/real_run_r3_batch1.txt` to `batch4.txt`. `logs/v2_questions.jsonl` held exactly these 12 when the round ended; the file wasn't there when the verified-match fix started (`logs/` held only `slack_round3.log`, a Slack run that started at 11:12 and logged no question). A dry run of all 19 verified questions with no OpenAI call (`.scratch/dry_run.py`) doesn't count.
 - If the owner sends changes after the Slack test, start from "Not verified for real" below.
 - What each step built:
   1. **Engine API.** `EngineRequest` has `verified_id`, `feedback`, `period_start`, and `period_end`; `EngineResult` has `source`, `retries`, `tokens`, and `prompt`. `engine.run_here()` runs a verified id's SQL directly (`pandasai_agent.run_sql`) and everything else through PandasAI with `MAX_RETRIES = 0`, always asking for a dataframe with named columns. Errors come back as one scrubbed line (`short_error`, `_scrub`), Postgres NUMERIC values as floats, and `to_dict` / `from_dict` (plus the request pair) carry results between processes.
@@ -79,3 +97,4 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - 2026-12-10 10:15 to 10:23 ET, Claude Opus 5.5 (xhigh): started round 3. Added 19 verified questions checked against the database (19 of 19 match) and the engine's env loader that drops Slack variables, and drafted the round 3 engine tests (in `.scratch/`). Paused on the owner's request before writing the engine code; no real `answer()` calls used.
 - 2026-12-10 10:25 ET, Claude Fable 5.2: took over round 3 at step 1 (engine API). The repo matched this log: clean tree, 225 tests passing, ruff clean.
 - 2026-12-10 10:25 to 11:09 ET, Claude Fable 5.2: finished round 3 (steps 1 to 9). 432 tests pass (423 in `tests/v2/`), ruff is clean, and all 12 real `answer()` calls are used. Stopped with nothing in progress.
+- 2026-12-10 11:35 ET, Claude Fable 5.2: started the verified-match fix (the router model's `verified_id` put a verified breakdown under a question that asked for one total). The repo matched this log (clean tree at `9877a6f`, 432 tests passing, ruff clean), except that `logs/v2_questions.jsonl` wasn't there.
