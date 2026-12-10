@@ -64,6 +64,9 @@ def build_schema(table: str, connection: dict) -> SemanticLayerSchema:
 def load_table(table: str, connection: dict):
     """Return a PandasAI virtual dataframe for one table; no query runs until it's used.
 
+    PandasAI counts each table's rows every time it builds a prompt. The data doesn't
+    change, so the count is cached per table, which saves five queries per question.
+
     Parameters
     ----------
     table : str
@@ -76,4 +79,6 @@ def load_table(table: str, connection: dict):
     pandasai.VirtualDataFrame
     """
     schema = build_schema(table, connection)
-    return DatasetLoader.create_loader_from_schema(schema, f"{DATASET_ORG}/{table}").load()
+    loader = DatasetLoader.create_loader_from_schema(schema, f"{DATASET_ORG}/{table}")
+    loader.get_row_count = cache(loader.get_row_count)
+    return loader.load()

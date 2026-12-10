@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from slackbot.v1.analysis_engine import semantic_layer
@@ -47,6 +48,20 @@ def test_load_table_is_virtual_and_writes_no_files(tmp_path, monkeypatch):
     assert df.schema.name == "payments"
     assert hasattr(df, "query_builder")
     assert not Path(tmp_path, "datasets").exists()
+
+
+def test_row_count_is_queried_once(monkeypatch):
+    df = load_table("users", FAKE_CONNECTION)
+    queries = []
+
+    def fake_execute(query, params=None):
+        queries.append(query)
+        return pd.DataFrame({"count": [7]})
+
+    monkeypatch.setattr(df._loader, "execute_query", fake_execute)
+    assert df.rows_count == 7
+    assert df.rows_count == 7
+    assert len(queries) == 1
 
 
 def test_build_schema_rejects_unknown_table():
