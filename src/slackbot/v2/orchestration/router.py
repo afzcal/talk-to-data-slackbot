@@ -133,7 +133,7 @@ Metrics, with the definitions to use:
 - Anything else: name the metric in snake_case, give it a "label" of a few plain words (e.g. "share of sessions \
 spent listening"), and write "definition" as one plain sentence without table or column names.
 
-Choose one action:
+Set "action" to exactly one of these four:
 - "answer" when the tables can answer it. If the message isn't already a standalone question with its metric, \
 filters, and period (a follow-up, a relative or missing date, a vague metric), write "question" as one.
 - "ask" when the question is too vague to pick a metric (e.g. "How are we doing?", "Which market is doing best?"). \
@@ -170,7 +170,8 @@ Shape: "chart" if they ask to plot, chart, graph, or visualize; "table" for a br
 periods; otherwise "number".
 Unit of the main value: "count", "usd", "percent" (rates and shares), "minutes", or "other".
 
-JSON keys, leaving out any that don't apply: action, question (only when rewritten), metric, label and definition \
+An "answer" always gives "metric" and "period", even when the question needs no rewrite. JSON keys, leaving out \
+any that don't apply: action, question (only when rewritten), metric, label and definition \
 (only for a metric not listed above), period, period_start, period_end, filters (short plain strings for what \
 the question restricts to, e.g. "paid plans", "India", or "signed up in 2024"; never what it groups by), unit, shape, chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label \
 (charts only, with the unit, e.g. "Revenue (USD)"), reply (ask and refuse only), layout (reformat only).""".format(

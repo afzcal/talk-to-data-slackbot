@@ -404,3 +404,9 @@ def test_a_signup_year_stays_a_filter_beside_the_measured_month():
     decision = route("What was July 2026 churn for users who signed up in 2024?", complete=lambda messages: reply)
     assert (decision.period, decision.period_start, decision.period_end) == ("July 2026", "2026-07-01", "2026-08-01")
     assert decision.filters == ("paid plans", "signed up in 2024")
+
+
+def test_the_prompt_names_the_only_four_actions_and_asks_every_answer_for_its_metric_and_period():
+    prompt = " ".join(router.SYSTEM_PROMPT.split())
+    assert 'Set "action" to exactly one of these four' in prompt
+    assert 'An "answer" always gives "metric" and "period"' in prompt
