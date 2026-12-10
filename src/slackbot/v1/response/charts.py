@@ -107,6 +107,22 @@ def _time_column(df: pd.DataFrame, title: str):
     return None
 
 
+def split_partial_month(df: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
+    """Monthly rows without the partial month (September 2026), and whether it was in them.
+
+    Rows that aren't by month come back as they are; so do rows that are all in the
+    partial month, since there would be nothing left.
+    """
+    df = df.copy()
+    time = _time_column(df, "")
+    if time is None or not (df[time].dt.day == 1).all():
+        return df, False
+    partial = df[time] >= DATA_END.replace(day=1)
+    if partial.all():
+        return df, True
+    return df[~partial].reset_index(drop=True), bool(partial.any())
+
+
 def _prepare(df: pd.DataFrame, title: str):
     """Pick the x, y, and series columns; returns (rows, x, y, hue, is_time)."""
     if df.empty:

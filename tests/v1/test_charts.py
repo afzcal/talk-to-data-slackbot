@@ -94,3 +94,13 @@ def test_draw_chart_saves_a_png_under_exports(tmp_path, monkeypatch):
     path = draw_chart(MONTHS_2025, "Monthly revenue, 2025", "usd")
     assert Path(path).parent == tmp_path
     assert Path(path).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_split_partial_month_drops_september_2026_from_monthly_rows():
+    df = pd.DataFrame({"month": ["2026-07", "2026-08", "2026-09"], "revenue": [1.0, 2.0, 3.0]})
+    kept, had_partial = charts.split_partial_month(df)
+    assert had_partial
+    assert kept["month"].max() == pd.Timestamp("2026-08-01")
+    assert charts.split_partial_month(MONTHS_2025)[1] is False
+    only_partial = pd.DataFrame({"month": pd.to_datetime(["2026-09-01"]), "revenue": [3.0]})
+    assert len(charts.split_partial_month(only_partial)[0]) == 1

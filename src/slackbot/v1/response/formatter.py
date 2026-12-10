@@ -1,26 +1,45 @@
 """Formatter: turn the engine's result into the reply posted in Slack.
 
-The SQL returns raw values and ratios; rounding and percentages happen here, by the
-unit the router gave (count, usd, percent, minutes). Charts are drawn from the rows,
-with the rows as a table under them. When the router chose the period, the reply says
-so. Round 3 adds each answer's definition and period, and the output checks.
+Every answer reads the same way: one plain sentence that answers the question with the
+value and its unit, then (for several rows) the table, list, or chart, then one line
+with the definition and period. The SQL returns raw values and ratios; rounding and
+percentages happen here, by the unit the router gave. The sentence, definition, and
+headers come from the writer; the output checks run first.
 """
 
 import numbers
 import re
+from dataclasses import dataclass
 
 import pandas as pd
 
 from slackbot.contract import BotReply
 from slackbot.v1.analysis_engine.engine import EngineResult
 from slackbot.v1.orchestration.router import Decision
-from slackbot.v1.response.charts import ChartError, draw_chart
+from slackbot.v1.response.charts import (
+    DATA_END,
+    ChartError,
+    _pretty,
+    draw_chart,
+    split_partial_month,
+)
+from slackbot.v1.response.checks import check, fallback_definition
+from slackbot.v1.response.writer import Wording, write
 
-ERROR_TEXT = "Sorry, I couldn't answer that. Try rewording the question."
 CHART_TEXT = "Here's the chart."
 MAX_ROWS = 20
 RATIO_NAME = re.compile(r"rate|share|ratio|pct|percent|conversion|churn", re.IGNORECASE)
 TIMES_100 = re.compile(r"\*\s*100(\.0*)?\b|\b100(\.0*)?\s*\*")
+PARTIAL_DAYS = f"September 2026 has {DATA_END.day} days of data so far."
+PARTIAL_NOTE = f"Through August 2026, the last complete month. {PARTIAL_DAYS[:-1]}, so it isn't plotted."
+
+
+@dataclass(frozen=True)
+class Formatted:
+    """The reply, and the writer's lines behind it (kept so the answer can be reshaped)."""
+
+    reply: BotReply
+    wording: Wording | None
 
 
 def format_number(value: numbers.Number) -> str:
@@ -60,69 +79,129 @@ def format_value(value: numbers.Number, unit: str, already_percent: bool = False
     return format_number(value)
 
 
-def _format_column(values: pd.Series, name: str, unit: str) -> pd.Series:
+def _date(value: pd.Timestamp, monthly: bool) -> str:
+    if pd.isna(value):
+        return ""
+    return f"{value:%B %Y}" if monthly else f"{value:%B} {value.day}, {value.year}"
+
+
+def _cells(values: pd.Series, name: str, unit: str) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(values):
-        if (values.dt.day == 1).all() and (values.dt.hour == 0).all():
-            return values.dt.strftime("%b %Y")
-        return values.dt.strftime("%Y-%m-%d")
+        monthly = bool((values.dropna().dt.day == 1).all() and (values.dropna().dt.hour == 0).all())
+        return values.map(lambda v: _date(v, monthly))
     if pd.api.types.is_bool_dtype(values) or not pd.api.types.is_numeric_dtype(values):
-        return values
-    if unit == "percent" and RATIO_NAME.search(str(name)) and values.abs().max() <= 1:
-        return values.map(lambda v: f"{v * 100:.2f}%")
-    if pd.api.types.is_float_dtype(values) and not (values.dropna() % 1 == 0).all():
-        return values.map(lambda v: f"{v:,.2f}")
-    return values.map(lambda v: f"{v:,.0f}" if pd.notna(v) else "")
+        return values.astype(str)
+    if RATIO_NAME.search(str(name)) and values.abs().max() <= 1:
+        return values.map(lambda v: "" if pd.isna(v) else f"{v * 100:.2f}%")
+    cell_unit = unit if unit in ("usd", "minutes") else "none"
+    if cell_unit == "minutes":
+        return values.map(lambda v: "" if pd.isna(v) else f"{v:,.1f}")
+    return values.map(lambda v: "" if pd.isna(v) else format_value(v, cell_unit))
 
 
-def format_table(df: pd.DataFrame, unit: str = "none") -> str:
-    """A Slack code block with at most ``MAX_ROWS`` rows, numbers rounded by unit."""
+def _display(df: pd.DataFrame, unit: str) -> pd.DataFrame:
+    """The rows as strings: months written out, rates as percentages, separators everywhere."""
     shown = df.head(MAX_ROWS).copy()
     for column in shown.columns:
-        shown[column] = _format_column(shown[column], column, unit)
-    text = f"```\n{shown.to_string(index=False)}\n```"
-    if len(df) > MAX_ROWS:
-        text += f"\n(first {MAX_ROWS} of {len(df)} rows)"
+        shown[column] = _cells(shown[column], column, unit)
+    return shown
+
+
+def _headers(df: pd.DataFrame, wording: Wording, unit: str) -> list[str]:
+    if wording.headers and len(wording.headers) == len(df.columns):
+        return wording.headers
+    minutes = " (minutes)" if unit == "minutes" else ""
+    return [_pretty(c) + (minutes if pd.api.types.is_numeric_dtype(df[c]) else "") for c in df.columns]
+
+
+def _table(shown: pd.DataFrame, headers: list[str], total_rows: int) -> str:
+    text = f"```\n{shown.set_axis(headers, axis=1).to_string(index=False)}\n```"
+    if total_rows > MAX_ROWS:
+        text += f"\n(first {MAX_ROWS} of {total_rows} rows)"
     return text
 
 
-def _period_note(decision: Decision | None) -> str:
-    if decision is None or not decision.assumed_period:
-        return ""
+def _bullets(shown: pd.DataFrame, headers: list[str]) -> str:
+    lines = []
+    for row in shown.itertuples(index=False):
+        first, rest = row[0], list(zip(headers[1:], row[1:]))
+        if len(rest) == 1:
+            lines.append(f"• {first}: {rest[0][1]}")
+        else:
+            lines.append(f"• {first}: " + ", ".join(f"{h} {v}" for h, v in rest))
+    return "\n".join(lines)
+
+
+def _period_note(decision: Decision) -> str | None:
+    if not decision.assumed_period:
+        return None
     latest = ", the latest complete month" if decision.assumed_period == "August 2026" else ""
-    return f"\n_No period given, so I used {decision.assumed_period}{latest}._"
+    return f"No period given, so I used {decision.assumed_period}{latest}."
 
 
-def format_reply(result: EngineResult, decision: Decision | None = None) -> BotReply:
-    """Build the ``BotReply`` for one engine result.
+def format_reply(
+    result: EngineResult,
+    decision: Decision | None = None,
+    wording: Wording | None = None,
+    shape: str | None = None,
+) -> Formatted:
+    """Build the reply for one engine result.
 
     Parameters
     ----------
     result : EngineResult
     decision : Decision | None
-        The router's decision: unit, output, chart title, and any assumed period.
+        The router's decision: the question, unit, output, chart title, and any assumed period.
+    wording : Wording | None
+        The writer's lines from before, to reshape an answer without another LLM call.
+    shape : {"table", "list", "chart"} | None
+        How to show several rows; defaults to the router's output.
 
     Returns
     -------
-    BotReply
+    Formatted
     """
-    if result.kind == "error":
-        return BotReply(text=ERROR_TEXT, route="error", sql=result.sql, chart_path=None)
-    unit = decision.unit if decision else "none"
-    chart_path = result.chart_path
+    problem = check(result)
+    if problem is not None:
+        return Formatted(BotReply(text=problem.text, route=problem.route, sql=result.sql, chart_path=None), None)
+    decision = decision or Decision("answer", "")
+    unit = decision.unit
+    shape = shape or ("chart" if decision.output == "chart" else "table")
+    notes: list[str] = []
+    chart_path = None
+
     if result.kind == "number":
         scaled = bool(TIMES_100.search(f"{result.sql or ''}\n{result.code or ''}"))
-        text = format_value(result.value, unit, already_percent=scaled)
-    elif result.kind == "dataframe" and decision is not None and decision.output == "chart":
-        title = decision.title or decision.question
-        try:
-            chart_path = draw_chart(result.value, title, unit)
-            text = f"*{title}*\n{format_table(result.value, unit)}"
-        except ChartError:
-            text = format_table(result.value, unit)
-    elif result.kind == "dataframe":
-        text = format_table(result.value, unit)
+        value = format_value(result.value, unit, already_percent=scaled)
+        wording = wording or write(decision.question, result.sql, value=value)
+        body = wording.sentence
+    elif result.kind == "string":
+        wording = wording or write(decision.question, result.sql, text=str(result.value))
+        body = wording.sentence
     elif result.kind == "chart":
-        text = CHART_TEXT
+        wording = wording or Wording(CHART_TEXT, "")
+        body, chart_path = wording.sentence, result.chart_path
     else:
-        text = str(result.value)
-    return BotReply(text=text + _period_note(decision), route="answer", sql=result.sql, chart_path=chart_path)
+        df = result.value
+        plotted, had_partial = split_partial_month(df)
+        if shape == "chart":
+            try:
+                chart_path = draw_chart(plotted, decision.title or decision.question, unit)
+                if len(plotted) < len(df):
+                    df, had_partial = plotted, False
+                    notes.append(PARTIAL_NOTE)
+            except ChartError:
+                chart_path = None
+        if had_partial:
+            notes.append(PARTIAL_DAYS)
+        shown = _display(df, unit)
+        wording = wording or write(
+            decision.question, result.sql, table=shown.to_string(index=False), columns=[str(c) for c in df.columns]
+        )
+        headers = _headers(df, wording, unit)
+        rows = _bullets(shown, headers) if shape == "list" else _table(shown, headers, len(df))
+        body = f"{wording.sentence}\n{rows}"
+
+    lines = [body, f"_{wording.definition or fallback_definition(result.sql)}_"]
+    lines += [note for note in (_period_note(decision), *notes) if note]
+    return Formatted(BotReply(text="\n".join(lines), route="answer", sql=result.sql, chart_path=chart_path), wording)

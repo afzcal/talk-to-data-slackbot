@@ -92,7 +92,7 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
                 logger.warning("Engine setup failed with %s", type(exc).__name__)
                 result = EngineResult(kind="error", value=None, sql=None, error=type(exc).__name__)
         with _stage(timings, "response"):
-            reply = format_reply(result, decision)
+            reply = format_reply(result, decision).reply
 
     if decision.remember:
         worked_on = decision.question if decision.action == "answer" else question

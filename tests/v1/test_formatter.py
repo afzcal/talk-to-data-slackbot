@@ -5,21 +5,39 @@ import pytest
 from slackbot.v1.analysis_engine.engine import EngineResult
 from slackbot.v1.orchestration.router import Decision
 from slackbot.v1.response import formatter
+from slackbot.v1.response.checks import ERROR_TEXT
 from slackbot.v1.response.formatter import (
-    ERROR_TEXT,
     MAX_ROWS,
+    PARTIAL_NOTE,
     format_reply,
     format_value,
 )
+from slackbot.v1.response.writer import Wording
+
+REVENUE_SQL = "SELECT SUM(amount_usd) FROM payments WHERE payment_date >= '2025-05-01' AND payment_date < '2025-06-01'"
+METHODS = pd.DataFrame({"method": ["card", "paypal"], "total_revenue": [185530.0, 76960.0]})
 
 
 def decision(**kwargs):
-    return Decision(action="answer", question="q", **kwargs)
+    return Decision(action="answer", question=kwargs.pop("question", "q"), **kwargs)
 
 
-def test_number_reply_without_a_unit_uses_thousands_separators():
-    reply = format_reply(EngineResult(kind="number", value=np.int64(8123), sql="SELECT 1"))
-    assert reply == {"text": "8,123", "route": "answer", "sql": "SELECT 1", "chart_path": None}
+@pytest.fixture
+def writes(monkeypatch):
+    """Stand-in for the writer: records what it was given and returns fixed lines."""
+    calls = []
+
+    def use(sentence="Revenue in May 2025 was {value}.", definition="Revenue is cash collected in May 2025.",
+            headers=None):
+        def fake_write(question, sql, value=None, text=None, table=None, columns=None):
+            calls.append({"question": question, "value": value, "text": text, "table": table, "columns": columns})
+            line = sentence.replace("{value}", value) if value is not None else sentence
+            return Wording(line, definition, headers)
+
+        monkeypatch.setattr(formatter, "write", fake_write)
+        return calls
+
+    return use
 
 
 @pytest.mark.parametrize(
@@ -43,67 +61,135 @@ def test_format_value_rounds_in_python_by_unit(value, unit, text):
     assert format_value(value, unit) == text
 
 
-def test_a_ratio_already_multiplied_by_100_in_sql_is_not_scaled_again():
-    result = EngineResult(kind="number", value=0.85, sql="SELECT 100.0 * a / b FROM subscriptions")
-    assert format_reply(result, decision(unit="percent"))["text"] == "0.85%"
+def test_a_number_reads_as_a_sentence_then_the_definition_line(writes):
+    calls = writes()
+    out = format_reply(EngineResult("number", np.float64(52700.0), REVENUE_SQL),
+                       decision(question="What was revenue in May 2025?", unit="usd"))
+    assert out.reply == {"text": "Revenue in May 2025 was $52,700.\n_Revenue is cash collected in May 2025._",
+                         "route": "answer", "sql": REVENUE_SQL, "chart_path": None}
+    assert calls[0]["value"] == "$52,700"
+    assert out.wording.sentence == "Revenue in May 2025 was $52,700."
 
 
-def test_string_reply_is_passed_through():
-    reply = format_reply(EngineResult(kind="string", value="Web, with 41% of signups.", sql="SELECT 2"), decision())
-    assert reply["text"] == "Web, with 41% of signups."
-    assert reply["route"] == "answer"
+def test_a_ratio_already_multiplied_by_100_in_sql_is_not_scaled_again(writes):
+    calls = writes(sentence="{value}")
+    format_reply(EngineResult("number", 0.85, "SELECT 100.0 * a / b FROM subscriptions"), decision(unit="percent"))
+    assert calls[0]["value"] == "0.85%"
 
 
-def test_assumed_period_is_said_out_loud():
-    reply = format_reply(EngineResult("number", 0.0326, "SELECT 1"), decision(unit="percent", assumed_period="August 2026"))
-    assert reply["text"] == "3.26%\n_No period given, so I used August 2026, the latest complete month._"
+def test_a_missing_definition_gets_the_period_from_the_sql(writes):
+    writes(definition="")
+    text = format_reply(EngineResult("number", 52700.0, REVENUE_SQL), decision(unit="usd")).reply["text"]
+    assert "_Period: May 1, 2025 to May 31, 2025." in text
 
 
-def test_table_reply_is_a_code_block_capped_at_max_rows_with_dates_as_months():
-    df = pd.DataFrame({"month": pd.date_range("2024-01-01", periods=MAX_ROWS + 5, freq="MS"),
-                       "revenue": [10.5] * (MAX_ROWS + 5)})
-    text = format_reply(EngineResult(kind="dataframe", value=df, sql=None), decision(output="table", unit="usd"))["text"]
-    assert text.startswith("```\n") and "```" in text[4:]
+def test_assumed_period_is_said_out_loud(writes):
+    writes(sentence="The paid churn rate was {value}.", definition="Churn rate in August 2026.")
+    text = format_reply(EngineResult("number", 0.0326, "SELECT 1"), decision(unit="percent", assumed_period="August 2026")).reply["text"]
+    assert text.endswith("No period given, so I used August 2026, the latest complete month.")
+
+
+def test_a_text_answer_is_rewritten_as_the_sentence(writes):
+    calls = writes(sentence="Most users sign up on the web: 10,466 of them.", definition="All signups.")
+    text = format_reply(EngineResult("string", "Most users sign up on Web with 10466 signups.", "SELECT ..."), decision()).reply["text"]
+    assert text.startswith("Most users sign up on the web")
+    assert calls[0]["text"] == "Most users sign up on Web with 10466 signups."
+
+
+def test_a_table_has_a_sentence_then_readable_headers_and_formatted_cells(writes):
+    calls = writes(sentence="In 2024, card brought in the most.", definition="Cash collected in 2024.",
+                   headers=["Payment method", "Revenue"])
+    text = format_reply(EngineResult("dataframe", METHODS, "SELECT ..."), decision(output="table", unit="usd")).reply["text"]
+    lines = text.splitlines()
+    assert lines[0] == "In 2024, card brought in the most."
+    assert lines[1] == "```"
+    assert "Payment method" in lines[2] and "Revenue" in lines[2]
+    assert "$185,530" in text and "total_revenue" not in text
+    assert calls[0]["columns"] == ["method", "total_revenue"]
+
+
+def test_table_without_writer_headers_gets_prettified_ones(writes):
+    writes(sentence="Card leads.", headers=None)
+    text = format_reply(EngineResult("dataframe", METHODS, "SELECT ..."), decision(output="table", unit="usd")).reply["text"]
+    assert "Method" in text and "Total revenue" in text and "total_revenue" not in text
+
+
+def test_tables_write_months_out_and_rates_as_percentages(writes):
+    writes(sentence="Churn was highest for monthly plans.")
+    df = pd.DataFrame({"month": pd.to_datetime(["2026-04-01", "2026-05-01"]), "churn_rate": [0.0402, 0.0436]})
+    text = format_reply(EngineResult("dataframe", df, None), decision(output="table", unit="percent")).reply["text"]
+    assert "April 2026" in text and "4.02%" in text and "4.36%" in text
+
+
+def test_long_tables_are_capped(writes):
+    writes(sentence="Monthly revenue.")
+    df = pd.DataFrame({"month": pd.date_range("2022-01-01", periods=MAX_ROWS + 5, freq="MS"), "revenue": [10.5] * (MAX_ROWS + 5)})
+    text = format_reply(EngineResult("dataframe", df, None), decision(output="table")).reply["text"]
     assert f"first {MAX_ROWS} of {MAX_ROWS + 5} rows" in text
-    assert "Jan 2024" in text and "2024-01-01" not in text
-    assert text.count("10.50") == MAX_ROWS
 
 
-def test_table_rates_become_percentages_and_counts_get_separators():
-    df = pd.DataFrame({"plan": ["monthly", "annual"], "churn_rate": [0.0312, 0.0101], "active": [10234.0, 5120.0]})
-    text = format_reply(EngineResult("dataframe", df, None), decision(output="table", unit="percent"))["text"]
-    assert "3.12%" in text and "1.01%" in text
-    assert "10,234" in text
+def test_a_table_with_september_2026_says_it_is_partial(writes):
+    writes(sentence="Signups by month.")
+    df = pd.DataFrame({"month": pd.to_datetime(["2026-08-01", "2026-09-01"]), "signups": [700, 500]})
+    text = format_reply(EngineResult("dataframe", df, None), decision(output="table", unit="count")).reply["text"]
+    assert "September 2026 has 24 days of data so far." in text
 
 
-def test_chart_output_draws_a_chart_with_the_title_and_a_table_twin(monkeypatch):
+def test_a_chart_plots_through_the_last_complete_month_and_says_why(writes, monkeypatch):
     drawn = []
-    monkeypatch.setattr(formatter, "draw_chart", lambda df, title, unit: drawn.append((title, unit)) or "/abs/c.png")
-    df = pd.DataFrame({"month": pd.date_range("2025-01-01", periods=2, freq="MS"), "revenue": [1.0, 2.0]})
-    reply = format_reply(EngineResult("dataframe", df, "SELECT 3"), decision(output="chart", unit="usd", title="Monthly revenue, 2025"))
-    assert drawn == [("Monthly revenue, 2025", "usd")]
-    assert reply["chart_path"] == "/abs/c.png"
-    assert reply["text"].startswith("*Monthly revenue, 2025*\n```")
-    assert reply["sql"] == "SELECT 3"
+    monkeypatch.setattr(formatter, "draw_chart", lambda df, title, unit: drawn.append(df) or "/abs/c.png")
+    calls = writes(sentence="Monthly revenue in 2026 rose from $40 to $47.", definition="Cash collected each month.")
+    df = pd.DataFrame({"month": pd.date_range("2026-01-01", periods=9, freq="MS"), "revenue": [40.0 + i for i in range(9)]})
+    out = format_reply(EngineResult("dataframe", df, "SELECT 3"),
+                       decision(output="chart", unit="usd", title="Monthly revenue, 2026"))
+    assert out.reply["chart_path"] == "/abs/c.png"
+    assert drawn[0]["month"].max() == pd.Timestamp("2026-08-01")
+    assert "September 2026" not in calls[0]["table"]
+    text = out.reply["text"]
+    assert text.startswith("Monthly revenue in 2026 rose")
+    assert "August 2026" in text and "$47" in text
+    assert text.endswith(PARTIAL_NOTE)
+    assert PARTIAL_NOTE == ("Through August 2026, the last complete month. "
+                            "September 2026 has 24 days of data so far, so it isn't plotted.")
 
 
-def test_chart_that_cant_be_drawn_falls_back_to_the_table(monkeypatch):
+def test_a_chart_of_complete_months_has_no_partial_note(writes, monkeypatch):
+    monkeypatch.setattr(formatter, "draw_chart", lambda df, title, unit: "/abs/c.png")
+    writes(sentence="Revenue peaked in September 2025.")
+    df = pd.DataFrame({"month": pd.date_range("2025-01-01", periods=12, freq="MS"), "revenue": range(12)})
+    text = format_reply(EngineResult("dataframe", df, None), decision(output="chart", unit="usd")).reply["text"]
+    assert "isn't plotted" not in text
+
+
+def test_a_chart_that_cant_be_drawn_falls_back_to_the_table(writes, monkeypatch):
     def fail(df, title, unit):
         raise formatter.ChartError("no numbers")
 
     monkeypatch.setattr(formatter, "draw_chart", fail)
-    df = pd.DataFrame({"country": ["US"], "note": ["x"]})
-    reply = format_reply(EngineResult("dataframe", df, None), decision(output="chart"))
-    assert reply["chart_path"] is None
-    assert reply["text"].startswith("```")
+    writes(sentence="Countries.")
+    out = format_reply(EngineResult("dataframe", pd.DataFrame({"country": ["US"], "note": ["x"]}), None), decision(output="chart"))
+    assert out.reply["chart_path"] is None
+    assert "```" in out.reply["text"]
 
 
-def test_a_chart_pandasai_drew_itself_is_passed_on():
-    reply = format_reply(EngineResult("chart", "/abs/c.png", "SELECT 3", chart_path="/abs/c.png"), decision(output="chart"))
-    assert reply["chart_path"] == "/abs/c.png"
-    assert reply["text"]
+def test_the_list_shape_gives_one_bullet_per_row(writes):
+    writes(sentence="Card leads.", headers=["Payment method", "Revenue"])
+    text = format_reply(EngineResult("dataframe", METHODS, None), decision(output="table", unit="usd"), shape="list").reply["text"]
+    assert "• card: $185,530" in text and "```" not in text
 
 
-def test_error_reply():
-    reply = format_reply(EngineResult(kind="error", value=None, sql=None, error="RuntimeError"))
-    assert reply == {"text": ERROR_TEXT, "route": "error", "sql": None, "chart_path": None}
+def test_stored_wording_is_reused_without_the_writer(monkeypatch):
+    monkeypatch.setattr(formatter, "write", lambda *a, **k: (_ for _ in ()).throw(AssertionError("writer called")))
+    wording = Wording("Card leads.", "Cash collected in 2024.", ["Payment method", "Revenue"])
+    out = format_reply(EngineResult("dataframe", METHODS, None), decision(output="table", unit="usd"), wording=wording)
+    assert out.reply["text"].startswith("Card leads.")
+
+
+def test_problems_from_the_output_checks_replace_the_answer(writes):
+    calls = writes()
+    out = format_reply(EngineResult("error", None, None, error="RuntimeError"))
+    assert out.reply == {"text": ERROR_TEXT, "route": "error", "sql": None, "chart_path": None}
+    assert out.wording is None
+    user_rows = pd.DataFrame({"user_id": [1, 2]})
+    assert format_reply(EngineResult("dataframe", user_rows, "SELECT user_id")).reply["route"] == "refuse"
+    assert calls == []

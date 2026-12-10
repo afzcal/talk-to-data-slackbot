@@ -11,7 +11,7 @@ from slackbot.v1.analysis_engine.engine import EngineResult
 from slackbot.v1.orchestration import router
 from slackbot.v1.orchestration.memory import ThreadMemory
 from slackbot.v1.orchestration.router import Decision
-from slackbot.v1.response.formatter import ERROR_TEXT
+from slackbot.v1.response.checks import ERROR_TEXT
 
 # Records every DNS lookup and connection attempt, since a library may swallow the error.
 IMPORT_WITHOUT_NETWORK = """
@@ -86,7 +86,8 @@ def test_answer_runs_all_four_subsystems_and_logs_each_stage(monkeypatch, routes
     with caplog.at_level(logging.INFO, logger=bot.logger.name):
         reply = bot.answer("<@UBOT> How many users signed up in 2024?", thread_id="C1:1.0", user_id="U1")
     assert calls == [("How many users signed up in 2024?", ["users"], None, None)]
-    assert reply == {"text": "8,123", "route": "answer", "sql": "SELECT COUNT(*) FROM users", "chart_path": None}
+    assert reply["text"].startswith("The answer is 8,123.\n_Period:")
+    assert (reply["route"], reply["sql"], reply["chart_path"]) == ("answer", "SELECT COUNT(*) FROM users", None)
     line = caplog.records[-1].getMessage()
     for stage in ("intake", "router", "engine", "response", "total"):
         assert f"{stage} " in line
