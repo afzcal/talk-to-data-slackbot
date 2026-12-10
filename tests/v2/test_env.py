@@ -1,6 +1,7 @@
 import os
 
 from slackbot.v2 import env
+from slackbot.v2.env import load_engine_env
 
 
 def test_the_engine_loads_only_database_and_model_settings(tmp_path, monkeypatch):
@@ -9,7 +10,7 @@ def test_the_engine_loads_only_database_and_model_settings(tmp_path, monkeypatch
     for name in ("V2_SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DB_HOST", "OPENAI_API_KEY", "LLM_MODEL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(env, "find_dotenv", lambda: str(dotenv))
-    env.load_engine_env.__wrapped__()
+    load_engine_env.__wrapped__()
     assert os.environ["DB_HOST"] == "db.example.invalid"
     assert os.environ["OPENAI_API_KEY"] == "sk-test" and os.environ["LLM_MODEL"] == "gpt-test"
     assert "V2_SLACK_BOT_TOKEN" not in os.environ and "SLACK_APP_TOKEN" not in os.environ
