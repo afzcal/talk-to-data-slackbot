@@ -19,8 +19,8 @@ def test_importing_the_bot_needs_no_slack_tokens_and_loads_no_pandasai():
 def test_answer_runs_the_clean_question_through_the_engine(monkeypatch):
     asked = []
 
-    def fake_engine(question):
-        asked.append(question)
+    def fake_engine(request):
+        asked.append(request.question)
         return EngineResult("number", 7420, "SELECT COUNT(*) FROM users")
 
     monkeypatch.setattr(engine, "run_question", fake_engine)
