@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from slackbot.v2 import env, llm
-from slackbot.v2.analysis_engine.verified import by_id, load_verified, match
+from slackbot.v2.analysis_engine.verified import match
 from slackbot.v2.orchestration.thread_state import ThreadState
 
 logger = logging.getLogger(__name__)
@@ -162,25 +162,18 @@ shape, and change only what the message changes. If the message only makes sense
 is null, choose "ask". "pending_question" is a clarifying question the bot just asked in this thread; when it's \
 set, read the message as the answer to it and write "question" as the full standalone question.
 
-Checked questions (id: question):
-{verified}
-When the message asks for exactly the same data as one of them (the same measure, filters, grouping, and period; \
-the wording and whether it's a number, table, or chart may differ), add "verified_id" with its id. Otherwise leave \
-it out.
-
 Shape: "chart" if they ask to plot, chart, graph, or visualize; "table" for a breakdown (by, per, each) or several \
 periods; otherwise "number".
 Unit of the main value: "count", "usd", "percent" (rates and shares), "minutes", or "other".
 
 JSON keys, leaving out any that don't apply: action, question (only when rewritten), metric, label and definition \
 (only for a metric not listed above), period, period_start, period_end, filters (short plain strings for what \
-the question restricts to, e.g. "paid plans" or "India"; never what it groups by), unit, shape, verified_id, chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label \
+the question restricts to, e.g. "paid plans" or "India"; never what it groups by), unit, shape, chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label \
 (charts only, with the unit, e.g. "Revenue (USD)"), reply (ask and refuse only), layout (reformat only).""".format(
     metrics="\n".join(
         f"- {name} ({metric.label}): {metric.definition}{' ' + metric.hint if metric.hint else ''}"
         for name, metric in METRICS.items()
     ),
-    verified="\n".join(f"- {item.id}: {item.question}" for item in load_verified()),
 )
 
 
@@ -310,7 +303,7 @@ def _action(data: dict) -> str:
     """Read the action loosely: any casing, a few synonyms, and a guess from the other keys when it's unknown."""
     action = ACTION_NAMES.get(str(data.get("action") or "").strip().lower())
     if action is None:
-        answerable = any(_text(data, key) for key in ("metric", "question", "verified_id"))
+        answerable = any(_text(data, key) for key in ("metric", "question"))
         action = "ask" if _text(data, "reply") and not answerable else "answer"
     return action
 
@@ -325,9 +318,9 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
         layout = _text(data, "layout").lower()
         return Decision("reformat", question, layout=layout if layout in LAYOUTS else "any", tokens=tokens)
     standalone = _text(data, "question") or question
-    # The model sometimes leaves the id out for a follow-up it rewrote word for word into a checked question.
-    checked = by_id(_text(data, "verified_id")) or match(standalone)
-    # A checked question knows its own metric; the model has named the metric after the id instead.
+    # Only a question worded like a checked one gets its query. The model doesn't pick one: it matched near misses.
+    checked = match(standalone)
+    # A checked question knows its own metric, whatever the model called it.
     metric = checked.metric if checked else _text(data, "metric")
     listed = METRICS.get(metric)
     return Decision(

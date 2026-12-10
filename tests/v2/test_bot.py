@@ -95,6 +95,35 @@ def test_an_answer_goes_through_router_engine_checks_sentence_and_formatter(monk
     assert reply == {"text": f"{SENTENCE}\n{FOOTER}", "route": "answer", "sql": CHURN_SQL, "chart_path": None}
 
 
+def test_a_near_miss_reaches_the_engine_without_a_verified_id_even_when_the_router_model_names_one(monkeypatch):
+    # The owner's test, 2026-12-10: a question asking for one total got the verified breakdown the router model named.
+    question = "How many users signed up in 2025?"
+    router_reply = {
+        "action": "answer",
+        "metric": "signups",
+        "period": "2025",
+        "period_start": "2025-01-01",
+        "period_end": "2026-01-01",
+        "unit": "count",
+        "verified_id": "signups_by_country_2025",
+    }
+    monkeypatch.setattr(router, "_complete", lambda messages: (json.dumps(router_reply), 900))
+    sql = "SELECT COUNT(*) AS signups FROM users WHERE signup_date >= '2025-01-01' AND signup_date < '2026-01-01'"
+    asked = []
+
+    def run(request):
+        asked.append(request)
+        return EngineResult("dataframe", pd.DataFrame({"signups": [10388]}), sql)
+
+    monkeypatch.setattr(engine, "run_question", run)
+    monkeypatch.setattr(sentence, "write", lambda *args: Opening("10,388 users signed up in 2025."))
+    reply = bot.answer(question, thread_id="C1:1")
+    expected = EngineRequest(question, "signups", METRICS["signups"].definition, "2025", (), "number")
+    assert asked == [replace(expected, verified_id="", period_start="2025-01-01", period_end="2026-01-01")]
+    assert thread_state.ANSWERS.get("C1:1").decision.verified_id == ""
+    assert (reply["route"], reply["sql"]) == ("answer", sql)
+
+
 def test_an_answer_settles_the_thread_state_and_is_remembered(monkeypatch):
     fakes = Fakes(monkeypatch)
     bot.answer("What was churn in April 2026?", thread_id="C1:1")

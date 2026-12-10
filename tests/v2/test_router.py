@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from slackbot.v2.analysis_engine.verified import by_id, load_verified
 from slackbot.v2.orchestration import router
 from slackbot.v2.orchestration.router import Decision, route
 from slackbot.v2.orchestration.thread_state import ThreadState
@@ -168,32 +169,43 @@ def test_the_period_comes_in_words_with_its_bounds():
     assert (loose.period_start, loose.period_end) == ("", "")
 
 
-def test_a_question_matching_a_verified_one_carries_its_id():
-    decision = route("How many signups in 2024?", complete=FakeLLM({"action": "answer", "verified_id": "signups_2024"}))
-    assert decision.verified_id == "signups_2024"
-    assert route("q", complete=FakeLLM({"action": "answer", "verified_id": "made_up"})).verified_id == ""
-    assert "- signups_2024: How many users signed up in 2024?" in router.SYSTEM_PROMPT
+def test_a_near_miss_gets_no_verified_id_even_when_the_model_names_one():
+    # The owner's test, 2026-12-10: a question asking for one total got the verified breakdown the router model named.
+    assert by_id("signups_by_country_2025").question == "How many users signed up in each market in 2025?"
+    llm = FakeLLM({"action": "answer", "metric": "signups", "period": "2025", "unit": "count", "verified_id": "signups_by_country_2025"})
+    decision = route("How many users signed up in 2025?", complete=llm)
+    assert (decision.action, decision.question, decision.verified_id) == ("answer", "How many users signed up in 2025?", "")
+    assert (decision.metric, decision.period, decision.unit) == ("signups", "2025", "count")
 
 
-def test_a_rewritten_follow_up_that_reads_exactly_like_a_verified_question_gets_its_id():
-    llm = FakeLLM({"action": "answer", "question": "What was the monthly churn rate for paid plans in May 2026?", "metric": "churn_rate"})
-    assert route("And in May?", APRIL, complete=llm).verified_id == "churn_rate_2026_05"
+def test_the_exact_wording_of_a_verified_question_matches_whatever_its_case_and_punctuation():
     asked = FakeLLM({"action": "answer", "metric": "signups"})
     assert route("how many users signed up in 2024", complete=asked).verified_id == "signups_2024"
+    assert route("HOW MANY USERS SIGNED UP, IN EACH MARKET, IN 2025?!", complete=asked).verified_id == "signups_by_country_2025"
+
+
+def test_a_follow_up_rewritten_word_for_word_into_a_verified_question_matches():
+    llm = FakeLLM({"action": "answer", "question": "What was the monthly churn rate for paid plans in May 2026?", "metric": "churn_rate"})
+    assert route("And in May?", APRIL, complete=llm).verified_id == "churn_rate_2026_05"
+
+
+def test_the_prompt_neither_lists_the_verified_questions_nor_asks_for_an_id():
+    assert "verified_id" not in router.SYSTEM_PROMPT
+    assert not any(item.question in router.SYSTEM_PROMPT for item in load_verified())
 
 
 def test_a_verified_match_takes_its_metric_from_the_verified_question():
     # Real run, 2026-12-10: the model named the metric after the id ("signups_by_device"), which has no definition.
-    llm = FakeLLM({"action": "answer", "metric": "signups_by_device", "verified_id": "signups_by_device", "unit": "count"})
+    llm = FakeLLM({"action": "answer", "metric": "signups_by_device", "unit": "count"})
     decision = route("Which device type do most users sign up on?", complete=llm)
     assert (decision.metric, decision.label, decision.definition) == ("signups", "signups", router.METRICS["signups"].definition)
     assert decision.period == "all users through 24 September 2026"
-    stated = FakeLLM({"action": "answer", "verified_id": "signups_2024", "period": "2024", "period_start": "2024-01-01"})
+    stated = FakeLLM({"action": "answer", "period": "2024", "period_start": "2024-01-01"})
     assert route("How many users signed up in 2024?", complete=stated).period == "2024"
 
 
 def test_every_verified_question_has_a_listed_metric():
-    assert {item.metric for item in router.load_verified()} <= set(router.METRICS)
+    assert {item.metric for item in load_verified()} <= set(router.METRICS)
 
 
 def test_the_bots_pending_clarifying_question_goes_into_the_prompt():
