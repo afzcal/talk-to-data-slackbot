@@ -1,35 +1,80 @@
+import json
 import logging
 import os
 import subprocess
 import sys
+from dataclasses import replace
 
+import pandas as pd
 import pytest
 
 from slackbot.v2 import bot
 from slackbot.v2.analysis_engine import engine
 from slackbot.v2.analysis_engine.engine import EngineRequest, EngineResult
 from slackbot.v2.orchestration import router, thread_state
-from slackbot.v2.orchestration.router import Decision
-from slackbot.v2.orchestration.thread_state import ThreadStateStore
+from slackbot.v2.orchestration.router import METRICS, Decision
+from slackbot.v2.orchestration.thread_state import ThreadState
+from slackbot.v2.response import charts, formatter, sentence
+from slackbot.v2.response.sentence import Opening
 
 CHURN = Decision(
     "answer",
     "What was the monthly churn rate for paid plans in April 2026?",
     metric="churn_rate",
-    definition="Paid subscriptions ending in the month over paid subscriptions active in it.",
+    label=METRICS["churn_rate"].label,
+    definition=METRICS["churn_rate"].definition,
     period="April 2026",
+    period_start="2026-04-01",
+    period_end="2026-05-01",
     filters=("paid plans",),
     unit="percent",
+    verified_id="churn_rate_2026_04",
+    tokens=900,
 )
+CHURN_SQL = "SELECT x FROM subscriptions WHERE end_date >= '2026-04-01' AND end_date < '2026-05-01'"
+SENTENCE = "The monthly churn rate for paid plans in April 2026 was 4.02%: 322 of the 8,013 paid subscriptions ended."
+FOOTER = (
+    f"_{METRICS['churn_rate'].definition} Period: April 2026. Filters: paid plans._\n"
+    "_Data through 24 September 2026. Source: verified query. Reply_ `sql` _to see the query._"
+)
+REVENUE = Decision("answer", "How much revenue came from each payment method in 2024?", metric="revenue", label="revenue", period="2024", unit="usd", shape="table")
 
 
-@pytest.fixture(autouse=True)
-def fresh_store(monkeypatch):
-    monkeypatch.setattr(thread_state, "STORE", ThreadStateStore())
+def churn_result(rate=0.040185, sql=CHURN_SQL, **extra):
+    frame = pd.DataFrame({"churn_rate": [rate], "churned_subscriptions": [322], "active_subscriptions": [8013]})
+    return EngineResult("dataframe", frame, sql, **({"source": "verified query", "tokens": 0} | extra))
+
+
+def methods_result():
+    frame = pd.DataFrame({"payment_method": ["card", "paypal"], "revenue_usd": [185530.0, 76960.0]})
+    return EngineResult("dataframe", frame, "SELECT 2 FROM payments")
 
 
 def fail(*args, **kwargs):
     raise AssertionError("should not be called")
+
+
+class Fakes:
+    """Stand-ins for the router, the engine, and the sentence writer, recording what they were asked."""
+
+    def __init__(self, monkeypatch, decision=CHURN, results=None, opening=SENTENCE):
+        self.routed, self.asked, self.written = [], [], []
+        self.decision, self.results, self.opening = decision, list(results or [churn_result()]), opening
+        monkeypatch.setattr(router, "route", self.route)
+        monkeypatch.setattr(engine, "run_question", self.run)
+        monkeypatch.setattr(sentence, "write", self.write)
+
+    def route(self, question, state=None, pending=None):
+        self.routed.append((question, state, pending))
+        return self.decision
+
+    def run(self, request):
+        self.asked.append(request)
+        return self.results.pop(0) if len(self.results) > 1 else self.results[0]
+
+    def write(self, question, decision, shown):
+        self.written.append((question, shown.layout))
+        return Opening(self.opening, tokens=300)
 
 
 def test_importing_the_bot_needs_no_slack_tokens_and_loads_no_pandasai_or_litellm():
@@ -39,58 +84,76 @@ def test_importing_the_bot_needs_no_slack_tokens_and_loads_no_pandasai_or_litell
     assert out.stdout.strip() == "False False"
 
 
-def test_an_answer_goes_through_router_engine_and_formatter(monkeypatch):
-    routed, asked = [], []
-
-    def fake_route(question, state=None):
-        routed.append((question, state))
-        return CHURN
-
-    def fake_engine(request):
-        asked.append(request)
-        return EngineResult("number", 0.0402, "SELECT 1")
-
-    monkeypatch.setattr(router, "route", fake_route)
-    monkeypatch.setattr(engine, "run_question", fake_engine)
+def test_an_answer_goes_through_router_engine_checks_sentence_and_formatter(monkeypatch):
+    fakes = Fakes(monkeypatch)
     reply = bot.answer("<@U0BOT> What was churn in April 2026?", thread_id="C1:1", user_id="U42")
-    assert routed == [("What was churn in April 2026?", None)]
-    assert asked == [
-        EngineRequest(CHURN.question, "churn_rate", CHURN.definition, "April 2026", ("paid plans",), "number")
-    ]
-    assert reply == {
-        "text": "*4.02%*\n_churn_rate · April 2026 · paid plans_",
-        "route": "answer",
-        "sql": "SELECT 1",
-        "chart_path": None,
-    }
+    assert fakes.routed == [("What was churn in April 2026?", None, None)]
+    expected = EngineRequest(CHURN.question, "churn_rate", CHURN.definition, "April 2026", ("paid plans",), "number")
+    expected = replace(expected, verified_id="churn_rate_2026_04", period_start="2026-04-01", period_end="2026-05-01")
+    assert fakes.asked == [expected]
+    assert fakes.written == [(CHURN.question, "plain")]
+    assert reply == {"text": f"{SENTENCE}\n{FOOTER}", "route": "answer", "sql": CHURN_SQL, "chart_path": None}
 
 
-def test_an_answer_settles_the_thread_state_for_the_next_question(monkeypatch):
-    seen = []
-
-    def fake_route(question, state=None):
-        seen.append(state)
-        return CHURN
-
-    monkeypatch.setattr(router, "route", fake_route)
-    monkeypatch.setattr(engine, "run_question", lambda request: EngineResult("number", 0.0402, None))
+def test_an_answer_settles_the_thread_state_and_is_remembered(monkeypatch):
+    fakes = Fakes(monkeypatch)
     bot.answer("What was churn in April 2026?", thread_id="C1:1")
     bot.answer("And in May?", thread_id="C1:1")
     bot.answer("And in May?", thread_id="C1:2")
-    assert seen == [None, CHURN.state(), None]
+    state = CHURN.state(CHURN_SQL)
+    assert [seen[1] for seen in fakes.routed] == [None, state, None]
+    assert (state.sql, state.label) == (CHURN_SQL, "monthly churn rate for paid plans")
+    last = thread_state.ANSWERS.get("C1:1")
+    assert (last.sentence, last.layout, last.decision) == (SENTENCE, "plain", CHURN)
 
 
-def test_failed_answers_leave_no_thread_state(monkeypatch):
-    monkeypatch.setattr(router, "route", lambda question, state=None: CHURN)
-    monkeypatch.setattr(engine, "run_question", lambda request: EngineResult("error", None, None, error="x"))
-    assert bot.answer("What was churn in April 2026?", thread_id="C1:1")["route"] == "error"
-    assert thread_state.STORE.get("C1:1") is None
+def test_an_engine_error_is_retried_once_with_the_reason_fed_back(monkeypatch, caplog):
+    error = EngineResult("error", None, "SELECT nope", error='UndefinedColumn: column "nope" does not exist', source="verified query")
+    fakes = Fakes(monkeypatch, results=[error, churn_result(source="AI-written SQL", tokens=4000)])
+    with caplog.at_level(logging.INFO, logger="slackbot.v2.bot"):
+        reply = bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    assert reply["route"] == "answer" and "Source: AI-written SQL" in reply["text"]
+    first, second = fakes.asked
+    assert (first.verified_id, first.feedback) == ("churn_rate_2026_04", "")
+    assert second.verified_id == ""
+    assert second.feedback == 'UndefinedColumn: column "nope" does not exist The SQL was: SELECT nope'
+    assert 'Retrying the engine once: UndefinedColumn: column "nope" does not exist' in caplog.text
+
+
+def test_a_failed_check_is_retried_with_what_to_fix(monkeypatch):
+    fakes = Fakes(monkeypatch, results=[churn_result(rate=4.0185), churn_result()])
+    reply = bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    assert reply["route"] == "answer" and len(fakes.asked) == 2
+    assert "Return it as a ratio between 0 and 1" in fakes.asked[1].feedback
+
+
+def test_two_failures_get_a_failure_reply_and_leave_no_thread_state(monkeypatch):
+    error = EngineResult("error", None, None, error="OperationalError: could not connect to db.internal")
+    fakes = Fakes(monkeypatch, results=[error])
+    reply = bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    assert len(fakes.asked) == 2 and fakes.written == []
+    assert reply["route"] == "error" and "an outage on my side" in reply["text"] and "db.internal" not in reply["text"]
+    assert thread_state.STORE.get("C1:1") is None and thread_state.ANSWERS.get("C1:1") is None
+
+
+def test_a_result_that_fails_its_checks_twice_is_not_shown(monkeypatch):
+    Fakes(monkeypatch, results=[churn_result(sql="SELECT x FROM subscriptions WHERE end_date >= '2026-03-01'")])
+    reply = bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    assert reply["route"] == "error" and "didn't cover the period you asked about" in reply["text"]
+    assert "4.02%" not in reply["text"]
+
+
+def test_a_limit_is_not_retried(monkeypatch):
+    timeout = EngineResult("error", None, None, error="EngineTimeout: no reply in 45 seconds")
+    fakes = Fakes(monkeypatch, results=[timeout])
+    reply = bot.answer("What was churn in April 2026?")
+    assert len(fakes.asked) == 1 and "hit a limit" in reply["text"]
 
 
 def test_answer_works_without_thread_or_user(monkeypatch):
-    monkeypatch.setattr(router, "route", lambda question, state=None: Decision("answer", question))
-    monkeypatch.setattr(engine, "run_question", lambda request: EngineResult("string", "ok", None))
-    assert bot.answer("How are we doing?")["text"] == "ok"
+    Fakes(monkeypatch, decision=Decision("answer", "How are we doing?"), results=[EngineResult("string", "ok", None)])
+    monkeypatch.setattr(sentence, "write", lambda question, decision, shown: Opening(shown.text, written_by="engine"))
+    assert bot.answer("How are we doing?")["text"] == "ok\n_Data through 24 September 2026. Source: AI-written SQL._"
 
 
 @pytest.mark.parametrize(
@@ -112,17 +175,93 @@ def test_rule_checks_reply_without_router_or_engine(monkeypatch, text, route):
 
 
 @pytest.mark.parametrize("action", ["ask", "refuse"])
-def test_ask_and_refuse_from_the_router_skip_the_engine(monkeypatch, action):
-    monkeypatch.setattr(router, "route", lambda question, state=None: Decision(action, question, text="Which metric?"))
+def test_ask_and_refuse_from_the_router_skip_the_engine_and_carry_no_links(monkeypatch, action):
+    fakes = Fakes(monkeypatch, decision=Decision(action, "q", text="Which metric? See <https://x.example|this>."))
     monkeypatch.setattr(engine, "run_question", fail)
     reply = bot.answer("How are we doing?", thread_id="C1:1")
-    assert reply == {"text": "Which metric?", "route": action, "sql": None, "chart_path": None}
-    assert thread_state.STORE.get("C1:1") is None
+    assert reply == {"text": "Which metric? See this.", "route": action, "sql": None, "chart_path": None}
+    assert thread_state.STORE.get("C1:1") is None and fakes.asked == []
+
+
+def test_the_bots_clarifying_question_goes_to_the_router_with_the_reply_to_it_once(monkeypatch):
+    fakes = Fakes(monkeypatch, decision=Decision("ask", "q", text="Do you mean revenue or churn rate?"))
+    bot.answer("How are we doing?", thread_id="C1:1")
+    fakes.decision = CHURN
+    bot.answer("churn rate, April 2026", thread_id="C1:1")
+    bot.answer("And in May?", thread_id="C1:1")
+    assert [seen[2] for seen in fakes.routed] == [None, "Do you mean revenue or churn rate?", None]
+
+
+def test_sql_shows_the_query_behind_the_last_answer_without_router_or_engine(monkeypatch):
+    fakes = Fakes(monkeypatch)
+    bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    reply = bot.answer("sql", thread_id="C1:1")
+    assert (len(fakes.routed), len(fakes.asked)) == (1, 1)
+    assert reply["route"] == "answer" and reply["sql"] == CHURN_SQL
+    assert reply["text"] == (
+        "Here's the query behind my last answer in this thread (verified query):\n"
+        "```\nSELECT x\nFROM subscriptions\nWHERE end_date >= '2026-04-01' AND end_date < '2026-05-01'\n```"
+    )
+
+
+def test_sql_after_a_restart_comes_from_the_thread_state_and_without_an_answer_says_so(monkeypatch):
+    Fakes(monkeypatch)
+    assert bot.answer("show me the sql", thread_id="C1:9") == {
+        "text": bot.NO_ANSWER_YET_TEXT, "route": "ask", "sql": None, "chart_path": None,
+    }  # fmt: skip
+    thread_state.STORE.set("C1:9", ThreadState(metric="signups", definition="d", period="2024", sql="SELECT COUNT(*) FROM users"))
+    reply = bot.answer("show me the sql", thread_id="C1:9")
+    assert "SELECT COUNT(*)\nFROM users" in reply["text"] and "(verified query)" not in reply["text"]
+
+
+@pytest.mark.parametrize("request_text", ["can you reformat that", "format it to be more human readable"])
+def test_a_reformat_request_reshapes_the_last_answer_without_asking_again(monkeypatch, request_text):
+    fakes = Fakes(monkeypatch)
+    first = bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    second = bot.answer(request_text, thread_id="C1:1")
+    third = bot.answer(request_text, thread_id="C1:1")
+    assert (len(fakes.routed), len(fakes.asked), len(fakes.written)) == (1, 1, 1)
+    assert second["route"] == "answer" and second["sql"] == CHURN_SQL
+    assert second["text"] == (
+        f"{SENTENCE}\n• *Churn rate:* 4.02%\n• *Churned subscriptions:* 322\n• *Active subscriptions:* 8,013\n{FOOTER}"
+    )
+    assert "```\nMeasure" in third["text"]
+    assert len({first["text"], second["text"], third["text"]}) == 3
+
+
+def test_show_it_as_a_table_a_list_or_a_chart(monkeypatch):
+    fakes = Fakes(monkeypatch, decision=REVENUE, results=[methods_result()], opening="Card led with $185,530.")
+    monkeypatch.setattr(charts, "draw_chart", lambda *args: "/abs/c.png")
+    table = bot.answer("How much revenue came from each payment method in 2024?", thread_id="C1:1")
+    as_list = bot.answer("show it as a list", thread_id="C1:1")
+    as_chart = bot.answer("plot it", thread_id="C1:1")
+    back = bot.answer("as a table", thread_id="C1:1")
+    assert len(fakes.asked) == 1
+    assert "```\nPayment method   Revenue" in table["text"] and "• *Card:* $185,530" in as_list["text"]
+    assert as_chart["chart_path"] == "/abs/c.png" and "```\nPayment method" in as_chart["text"]
+    assert back["text"] == table["text"] and back["chart_path"] is None
+
+
+def test_the_router_can_also_spot_a_reformat_request(monkeypatch):
+    fakes = Fakes(monkeypatch)
+    bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    fakes.decision = Decision("reformat", "q", layout="table")
+    reply = bot.answer("hmm, could that be laid out in rows and columns", thread_id="C1:1")
+    assert len(fakes.asked) == 1 and "```\nMeasure" in reply["text"]
+
+
+def test_reformat_requests_with_nothing_to_reshape_say_so(monkeypatch):
+    fakes = Fakes(monkeypatch)
+    assert bot.answer("reformat that", thread_id="C1:1")["text"] == bot.NO_ANSWER_YET_TEXT
+    thread_state.STORE.set("C1:2", CHURN.state("SELECT 1"))
+    assert bot.answer("reformat that", thread_id="C1:2")["text"] == bot.FORGOTTEN_TEXT
+    bot.answer("What was churn in April 2026?", thread_id="C1:3")
+    assert bot.answer("plot it", thread_id="C1:3")["text"] == formatter.NOTHING_TO_PLOT_TEXT
+    assert len(fakes.asked) == 1
 
 
 def test_every_question_logs_the_seconds_of_each_stage(monkeypatch, caplog):
-    monkeypatch.setattr(router, "route", lambda question, state=None: CHURN)
-    monkeypatch.setattr(engine, "run_question", lambda request: EngineResult("number", 0.0402, None))
+    Fakes(monkeypatch)
     with caplog.at_level(logging.INFO, logger="slackbot.v2.bot"):
         bot.answer("What was churn in April 2026?")
         bot.answer("hello")
@@ -130,6 +269,26 @@ def test_every_question_logs_the_seconds_of_each_stage(monkeypatch, caplog):
     for stage in ("intake=", "router=", "engine=", "response=", "total="):
         assert stage in answered
     assert "intake=" in greeted and "router=" not in greeted
+
+
+def test_every_question_is_written_to_the_question_log(monkeypatch, question_log):
+    error = EngineResult("error", None, "SELECT nope", error="UndefinedColumn: nope", retries=("NoCodeFoundError: x",), tokens=100)
+    Fakes(monkeypatch, results=[error, churn_result(source="AI-written SQL", tokens=4000, prompt="what PandasAI sent")])
+    bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    bot.answer("hello", thread_id="C1:1")
+    bot.answer("sql", thread_id="C1:1")
+    answered, greeted, sql = [json.loads(line) for line in question_log.read_text().splitlines()]
+    assert (answered["question"], answered["route"], answered["thread_id"]) == ("What was churn in April 2026?", "answer", "C1:1")
+    assert answered["checks"] == [
+        {"name": name, "ok": True} for name in ("not_empty", "rate_range", "period", "no_personal_columns")
+    ]
+    assert answered["retries"] == ["NoCodeFoundError: x", "UndefinedColumn: nope"]
+    assert answered["tokens"] == {"router": 900, "engine": 4100, "sentence": 300}
+    assert (answered["sql"], answered["rows"], answered["source"]) == (CHURN_SQL, 1, "AI-written SQL")
+    assert answered["prompt"] == "what PandasAI sent" and answered["answer"].startswith(SENTENCE)
+    assert set(answered["seconds"]) == {"intake", "router", "engine", "response", "total"}
+    assert (greeted["route"], greeted["detail"]) == ("ask", "greeting")
+    assert (sql["route"], sql["detail"]) == ("answer", "rule:sql")
 
 
 def test_warm_up_loads_the_router_and_the_engine(monkeypatch):

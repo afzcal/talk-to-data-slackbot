@@ -1,25 +1,80 @@
 """Formatter: turn the engine's result into the reply posted in Slack.
 
 The engine returns raw values and ratios; rounding, percentages, dollars,
-and month names happen here. Under each answer a short line names the
-metric, period, and filters the router settled (round 3 grows it into the
-footer). Charts are drawn from the returned data by ``charts``.
+readable headers, and month names happen here. ``present`` lays a result
+out for reading, and ``compose`` writes the reply around it: the opening
+sentence, then a table, a list, or a chart with its numbers, then the
+footer with the definition, period, data date, and source. Links never
+leave the bot, and a failure says whether a limit or an outage was hit.
 """
 
 import logging
 import numbers
 import re
+from dataclasses import dataclass, field
 
 import pandas as pd
 
 from slackbot.contract import BotReply
 from slackbot.v2.analysis_engine.engine import EngineResult
 from slackbot.v2.orchestration.router import Decision
+from slackbot.v2.response import dates
+from slackbot.v2.response.checks import Check
 
 logger = logging.getLogger(__name__)
 
-ERROR_TEXT = "Sorry, I couldn't get an answer to that one. Try rephrasing it, or ask about a single table or month."
+MAX_ROWS = 20
+LAYOUTS = ("plain", "table", "list", "chart")
 RATIO_NAME = re.compile(r"rate|share|pct|percent|ratio|conversion", re.IGNORECASE)
+USD_NAME = re.compile(r"usd|revenue|amount|price|dollar|arpu|mrr", re.IGNORECASE)
+MINUTES_NAME = re.compile(r"minute|duration", re.IGNORECASE)
+HEADERS = {"country": "Market", "method": "Payment method", "device_type": "Device type"}
+UPPERCASE = {"usd": "USD", "mau": "MAU", "dau": "DAU", "arpu": "ARPU", "mrr": "MRR", "eu": "EU", "us": "US", "id": "ID"}
+VALUE_NAMES = {"paypal": "PayPal", "ios": "iOS"}
+LINK = re.compile(r"<(?:https?://|mailto:|www\.)[^>|]*(?:\|([^>]*))?>|(?:https?://|www\.)\S+", re.IGNORECASE)
+SLACK_PING = re.compile(r"<[!@#][^>]*>")
+MISSING = "n/a"
+
+LIMIT_TEXT = (
+    "I couldn't finish that one because I hit a limit: the query ran past my 15-second cap, or too many requests "
+    "arrived at once, so I stopped. You could:\n"
+    "• Ask about a shorter period, such as one month or one year.\n"
+    "• Ask for one total instead of a breakdown.\n"
+    "• Ask again in a minute."
+)
+OUTAGE_TEXT = (
+    "I couldn't answer because of an outage on my side: the database or the language model isn't responding. "
+    "Your question is fine. You could:\n"
+    "• Ask again in a few minutes.\n"
+    "• If it keeps happening, tell the bot's owner what time you asked, so they can find it in the log."
+)
+PROBLEM_TEXT = (
+    "I couldn't get a reliable answer to that one, even on a second try. It wasn't a limit or an outage: the query "
+    "I wrote didn't work. You could:\n"
+    "• Rephrase it, naming the measure and the period, for example “What was revenue in August 2026?”\n"
+    "• Ask about one thing at a time.\n"
+    "• Ask “What can you do?” to see what I cover."
+)
+CHECK_TEXT = (
+    "I got a result but I'm not showing it, because {reasons}. It wasn't a limit or an outage. You could:\n"
+    "• Rephrase it, naming the measure and the period, for example “What was revenue in August 2026?”\n"
+    "• Ask about one thing at a time.\n"
+    "• Ask “What can you do?” to see what I cover."
+)
+CHECK_REASONS = {
+    "not_empty": "it came back empty",
+    "rate_range": "a rate came out below 0% or above 100%",
+    "period": "the query didn't cover the period you asked about",
+    "no_personal_columns": "it included ID or contact columns, which I don't share",
+}
+LIMIT_ERRORS = re.compile(r"statement timeout|QueryCanceled|EngineTimeout|RateLimit|rate limit|ContextWindow", re.IGNORECASE)
+OUTAGE_ERRORS = re.compile(
+    r"OperationalError|InterfaceError|could not connect|connection (?:refused|reset|timed out)|connection to server"
+    r"|APIConnectionError|ServiceUnavailable|InternalServerError|AuthenticationError|APIError|BadGateway|Timeout"
+    r"|EngineDied|PoolError",
+    re.IGNORECASE,
+)
+NOTHING_TO_PLOT_TEXT = "There's only one value here, so there's nothing to plot. I can show it as a table or a list instead."
 
 
 def format_value(value: float, unit: str) -> str:
@@ -51,85 +106,351 @@ def format_value(value: float, unit: str) -> str:
     return f"{value:.4f}" if abs(value) < 1 else f"{value:,.2f}"
 
 
-def _with_terms(text: str, decision: Decision) -> str:
-    parts = [p for p in (decision.metric, decision.period, *decision.filters) if p]
-    return f"{text}\n_{' · '.join(parts)}_" if parts else text
+def strip_links(text: str) -> str:
+    """Take links and Slack pings out of text the bot is about to post; a labeled link keeps its label."""
+    text = LINK.sub(lambda match: match.group(1) or "", str(text))
+    return re.sub(r"[ \t]{2,}", " ", SLACK_PING.sub("", text)).strip()
 
 
-def _date_text(stamp: pd.Timestamp) -> str:
-    if stamp.day == 1 and stamp.hour == 0 and stamp.minute == 0:
-        return stamp.strftime("%b %Y")
-    return stamp.strftime("%Y-%m-%d")
+def header(name: str) -> str:
+    """Turn a column name into a readable header, e.g. "revenue_usd" into "Revenue"."""
+    key = str(name).strip().lower()
+    if key in HEADERS:
+        return HEADERS[key]
+    words = [word for word in re.split(r"[_\s]+", key) if word]
+    if len(words) > 1 and words[-1] == "usd":
+        words = words[:-1]
+    text = " ".join(UPPERCASE.get(word, word) for word in words)
+    return text[:1].upper() + text[1:]
 
 
-def _table(frame: pd.DataFrame, unit: str) -> str:
-    shown = frame.copy()
-    numeric = [
-        c
-        for c in shown.columns
-        if pd.api.types.is_numeric_dtype(shown[c]) and not pd.api.types.is_bool_dtype(shown[c])
-    ]
-    main = numeric[-1] if numeric else None
-    for column in shown.columns:
-        values = shown[column]
-        if pd.api.types.is_datetime64_any_dtype(values):
-            shown[column] = values.map(lambda v: _date_text(v) if pd.notna(v) else "")
-        elif column in numeric:
-            column_unit = unit if column == main else "other"
-            if RATIO_NAME.search(str(column)) and values.dropna().between(0, 1).all():
-                column_unit = "percent"
-            shown[column] = values.map(lambda v, u=column_unit: format_value(v, u) if pd.notna(v) else "")
-    return f"```\n{shown.to_string(index=False)}\n```"
+def pretty_text(value) -> str:
+    """Write a category value for reading, e.g. "google_pay" as "Google Pay"."""
+    text = strip_links(value)
+    if text.lower() in VALUE_NAMES:
+        return VALUE_NAMES[text.lower()]
+    if re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", text):
+        return " ".join(word.capitalize() for word in text.split("_"))
+    return text
 
 
-def _chart(result: EngineResult, decision: Decision) -> BotReply | None:
-    from slackbot.v2.response import charts
+@dataclass(frozen=True)
+class Column:
+    """One column as shown.
 
-    title = decision.chart_title or decision.metric.replace("_", " ").capitalize() or "Chart"
-    try:
-        path = charts.draw_chart(result.value, title, decision.y_label, decision.unit)
-    except Exception as exc:  # noqa: BLE001 - a chart that won't draw falls back to a table
-        logger.warning("Chart failed: %s", type(exc).__name__)
-        return None
-    if path is None:
-        return None
-    return BotReply(text=_with_terms(f"*{title}*", decision), route="answer", sql=result.sql, chart_path=path)
+    Attributes
+    ----------
+    header : str
+        Readable header.
+    unit : str
+        percent, usd, count, minutes, other, date, or text.
+    """
+
+    header: str
+    unit: str
+
+    @property
+    def numeric(self) -> bool:
+        """Whether the column holds numbers (right-aligned in a table)."""
+        return self.unit not in ("date", "text")
 
 
-def format_reply(result: EngineResult, decision: Decision) -> BotReply:
-    """Write the Slack reply for one engine result.
+@dataclass
+class Shown:
+    """An engine result laid out for reading.
+
+    Attributes
+    ----------
+    layout : str
+        plain (the sentence alone), table, list, or chart.
+    columns : list of Column
+        The columns, in order.
+    rows : list of list of str
+        Every cell, formatted.
+    main : int
+        Index of the column holding the answer's main value, or -1.
+    frame : pandas.DataFrame or None
+        The data behind the rows, for charts and highlights.
+    note : str
+        A note that follows the table or chart, e.g. why the partial month isn't plotted.
+    text : str
+        A text answer from the engine, in place of rows.
+    chart_path : str or None
+        A chart the engine drew itself.
+    """
+
+    layout: str = "plain"
+    columns: list[Column] = field(default_factory=list)
+    rows: list[list[str]] = field(default_factory=list)
+    main: int = -1
+    frame: pd.DataFrame | None = None
+    note: str = ""
+    text: str = ""
+    chart_path: str | None = None
+
+    def highlights(self) -> dict:
+        """Return the highest and lowest rows by the main value, for a result with several rows."""
+        if self.main < 0 or self.frame is None or len(self.rows) < 2:
+            return {}
+        values = self.frame.iloc[:, self.main]
+        if values.dropna().empty:
+            return {}
+        high, low = int(values.idxmax()), int(values.idxmin())
+        return {
+            "highest": [self.rows[high][0], self.rows[high][self.main]],
+            "lowest": [self.rows[low][0], self.rows[low][self.main]],
+        }
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+
+def _named_unit(name: str, values: pd.Series) -> str | None:
+    if RATIO_NAME.search(name) and values.dropna().between(0, 1).all():
+        return "percent"
+    if USD_NAME.search(name):
+        return "usd"
+    if MINUTES_NAME.search(name):
+        return "minutes"
+    return None
+
+
+def _whole(values: pd.Series) -> bool:
+    values = values.dropna()
+    return bool((values == values.round()).all())
+
+
+def _column_units(frame: pd.DataFrame, unit: str) -> tuple[dict, str | None]:
+    """Pick each column's unit: by its name where the name says, and the router's unit for the main value."""
+    units, numeric = {}, []
+    for column in frame.columns:
+        values = frame[column]
+        if pd.api.types.is_bool_dtype(values) or not pd.api.types.is_numeric_dtype(values):
+            units[column] = "date" if dates.as_dates(values) is not None else "text"
+            continue
+        numeric.append(column)
+        units[column] = _named_unit(str(column), values) or ("count" if _whole(values) else "other")
+    if not numeric:
+        return units, None
+    pick = 0 if len(frame) == 1 else -1
+    named = [c for c in numeric if _named_unit(str(c), frame[c]) == unit]
+    if named:
+        return units, named[pick]
+    free = [c for c in numeric if _named_unit(str(c), frame[c]) is None]
+    if unit == "percent":
+        free = [c for c in free if frame[c].dropna().between(0, 1).all() and not _whole(frame[c])]
+    elif unit == "count":
+        free = [c for c in free if _whole(frame[c])]
+    if free and unit != "other":
+        units[free[pick]] = unit
+        return units, free[pick]
+    return units, (free or numeric)[pick]
+
+
+def _cells(values: pd.Series, unit: str, several_rows: bool) -> tuple[list[str], bool]:
+    """Format one column; also say whether it holds the partial month."""
+    if unit == "date":
+        found = dates.as_dates(values)
+        monthly = several_rows and dates.is_month_starts(found)
+        partial = monthly and bool((found == dates.PARTIAL_MONTH).any())
+        cells = [
+            MISSING if pd.isna(v) else (dates.month_text(v) + ("*" if v == dates.PARTIAL_MONTH else "")) if monthly else dates.day_text(v)
+            for v in found
+        ]
+        return cells, partial
+    if unit == "text":
+        return [MISSING if pd.isna(v) else pretty_text(v) for v in values], False
+    return [MISSING if pd.isna(v) else format_value(v, unit) for v in values], False
+
+
+def present(result: EngineResult, decision: Decision, layout: str | None = None) -> Shown:
+    """Lay an engine result out for reading.
 
     Parameters
     ----------
     result : EngineResult
-        A number, string, DataFrame, chart, or error.
+        A number, string, DataFrame, or chart (not an error).
     decision : Decision
-        The router's settled terms: unit, metric, period, filters, shape,
-        and chart title.
+        The router's terms: the unit and the shape asked for.
+    layout : str, optional
+        plain, table, list, or chart, for a request to show the answer
+        another way. By default one row reads as a sentence, several rows
+        as a table, and a chart request as a chart.
+
+    Returns
+    -------
+    Shown
+        For a chart, a monthly series stops at the last complete month and
+        the note says so. A chart with fewer than two points falls back to
+        a table.
+    """
+    value = result.value
+    if result.kind == "chart":
+        return Shown(layout="chart", chart_path=value)
+    if result.kind == "string":
+        return Shown(text=strip_links(value))
+    if result.kind != "dataframe":
+        value = pd.DataFrame({decision.metric or "value": [value]})
+    frame = value.reset_index(drop=True)
+    if layout is None:
+        layout = "chart" if decision.shape == "chart" else "plain" if len(frame) == 1 else "table"
+    note = ""
+    if layout == "chart":
+        plotted, note = dates.split_partial_month(frame)
+        if len(plotted) >= 2:
+            frame = plotted
+        else:
+            layout, note = ("plain" if len(frame) == 1 else "table"), ""
+    units, main = _column_units(frame, decision.unit)
+    if layout == "chart" and main is None:
+        layout, note = "table", ""
+    columns, cells = [], []
+    for name in frame.columns:
+        column_cells, partial = _cells(frame[name], units[name], len(frame) > 1)
+        if partial:
+            note = f"* {dates.month_text(dates.PARTIAL_MONTH)} has {dates.DATA_END.day} days of data so far."
+        columns.append(Column(header(name), units[name]))
+        cells.append(column_cells)
+    rows = [list(row) for row in zip(*cells, strict=True)]
+    main_index = list(frame.columns).index(main) if main is not None else -1
+    return Shown(layout=layout, columns=columns, rows=rows, main=main_index, frame=frame, note=note)
+
+
+def _table(columns: list[Column], rows: list[list[str]]) -> str:
+    grid = [[column.header for column in columns], *rows]
+    widths = [max(len(row[i]) for row in grid) for i in range(len(columns))]
+    lines = [
+        "  ".join(cell.rjust(widths[i]) if columns[i].numeric else cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip()
+        for row in grid
+    ]
+    return "```\n" + "\n".join(lines) + "\n```"
+
+
+def _capped(shown: Shown) -> tuple[list[list[str]], str]:
+    """Keep at most 20 rows: the latest for a series of dates, otherwise the first."""
+    total = len(shown.rows)
+    if total <= MAX_ROWS:
+        return shown.rows, ""
+    if shown.columns[0].unit == "date":
+        return shown.rows[-MAX_ROWS:], f"Showing the latest {MAX_ROWS} of {total} rows."
+    return shown.rows[:MAX_ROWS], f"Showing the first {MAX_ROWS} of {total} rows."
+
+
+def _body(shown: Shown, layout: str) -> list[str]:
+    if layout == "plain" or not shown.rows:
+        return []
+    rows, cap_note = _capped(shown)
+    if len(shown.rows) == 1:
+        pairs = [[column.header, cell] for column, cell in zip(shown.columns, shown.rows[0], strict=True)]
+        if layout == "list":
+            return ["\n".join(f"• *{name}:* {cell}" for name, cell in pairs)]
+        return [_table([Column("Measure", "text"), Column("Value", "count")], pairs)]
+    if layout == "list":
+        lines = []
+        for row in rows:
+            rest = [
+                cell if len(shown.columns) == 2 else f"{column.header.lower()} {cell}"
+                for column, cell in zip(shown.columns[1:], row[1:], strict=True)
+            ]
+            lines.append(f"• *{row[0]}:* {', '.join(rest)}")
+        return ["\n".join(lines), cap_note]
+    return [_table(shown.columns, rows), cap_note]
+
+
+def _sentence_end(text: str) -> str:
+    text = strip_links(text).replace("_", " ").strip()
+    return text if not text or text.endswith((".", "!", "?")) else text + "."
+
+
+def footer(decision: Decision, result: EngineResult) -> str:
+    """Write the two lines under every answer: the definition and period, then the data date and source."""
+    terms = [
+        _sentence_end(decision.definition),
+        _sentence_end(f"Period: {decision.period}") if decision.period else "",
+        _sentence_end(f"Filters: {', '.join(decision.filters)}") if decision.filters else "",
+    ]
+    lines = [" ".join(term for term in terms if term)]
+    source = f"Data through {dates.DATA_END_TEXT}. Source: {result.source}."
+    lines.append(f"{source} Reply_ `sql` _to see the query." if result.sql else source)
+    return "\n".join(f"_{line}_" for line in lines if line)
+
+
+def _draw(shown: Shown, decision: Decision) -> str | None:
+    from slackbot.v2.response import charts
+
+    x, value = shown.frame.columns[0], shown.frame.columns[shown.main]
+    data = pd.DataFrame({shown.columns[0].header: shown.frame[x], shown.columns[shown.main].header: shown.frame[value]})
+    if shown.columns[0].unit == "text":
+        data.iloc[:, 0] = data.iloc[:, 0].map(pretty_text)
+    label = decision.label[:1].upper() + decision.label[1:]
+    title = decision.chart_title or label or shown.columns[shown.main].header
+    try:
+        return charts.draw_chart(data, title, decision.y_label, shown.columns[shown.main].unit)
+    except Exception as exc:  # noqa: BLE001 - a chart that won't draw falls back to a table
+        logger.warning("Chart failed: %s", type(exc).__name__)
+        return None
+
+
+def compose(sentence: str, shown: Shown, decision: Decision, result: EngineResult) -> BotReply:
+    """Write the reply: the opening sentence, the table, list, or chart numbers, and the footer.
+
+    Parameters
+    ----------
+    sentence : str
+        The opening sentence (for a text answer, the text itself).
+    shown : Shown
+        The result as laid out by ``present``.
+    decision : Decision
+        The router's terms, for the footer and the chart's title.
+    result : EngineResult
+        For the SQL and the source.
 
     Returns
     -------
     BotReply
-        Route "answer", or "error" when the engine failed. Error details
-        stay out of the text; they belong in the log.
+        Route "answer". A chart's text carries its numbers, so the image
+        and the numbers go out as one message.
+    """
+    layout, chart_path = shown.layout, shown.chart_path
+    if layout == "chart" and chart_path is None:
+        chart_path = _draw(shown, decision)
+        layout = "chart" if chart_path else "table"
+    body = _body(shown, "table" if layout == "chart" else layout)
+    parts = [strip_links(sentence), *body, shown.note, footer(decision, result)]
+    shown.layout = layout
+    return BotReply(text="\n".join(part for part in parts if part), route="answer", sql=result.sql, chart_path=chart_path)
+
+
+def failure_kind(error: str | None) -> str:
+    """Say whether an engine error was a limit, an outage, or neither ("problem")."""
+    text = error or ""
+    if LIMIT_ERRORS.search(text):
+        return "limit"
+    if OUTAGE_ERRORS.search(text):
+        return "outage"
+    return "problem"
+
+
+def failure_reply(result: EngineResult, failed: list[Check]) -> BotReply:
+    """Write the reply for a question that failed twice.
+
+    Parameters
+    ----------
+    result : EngineResult
+        The last attempt: an error, or a result that failed its checks.
+    failed : list of Check
+        The checks that failed, if the engine did return something.
+
+    Returns
+    -------
+    BotReply
+        Route "error". It says whether a limit or an outage was hit and
+        gives two or three next steps; error details stay in the log.
     """
     if result.kind == "error":
-        return BotReply(text=ERROR_TEXT, route="error", sql=result.sql, chart_path=None)
-    value = result.value
-    if result.kind == "chart":
-        title = decision.chart_title or "Chart"
-        return BotReply(text=_with_terms(f"*{title}*", decision), route="answer", sql=result.sql, chart_path=value)
-    if result.kind == "dataframe":
-        if value.shape == (1, 1) and pd.api.types.is_numeric_dtype(value.iloc[:, 0]):
-            value = value.iloc[0, 0]
-        else:
-            chart = _chart(result, decision) if decision.shape == "chart" else None
-            if chart is not None:
-                return chart
-            text = _with_terms(_table(value, decision.unit), decision)
-            return BotReply(text=text, route="answer", sql=result.sql, chart_path=None)
-    if isinstance(value, numbers.Real) and not isinstance(value, bool):
-        text = f"*{format_value(value, decision.unit)}*"
+        text = {"limit": LIMIT_TEXT, "outage": OUTAGE_TEXT}.get(failure_kind(result.error), PROBLEM_TEXT)
     else:
-        text = str(value)
-    return BotReply(text=_with_terms(text, decision), route="answer", sql=result.sql, chart_path=None)
+        reasons = [CHECK_REASONS.get(check.name, "it didn't pass a check") for check in failed]
+        text = CHECK_TEXT.format(reasons=" and ".join(reasons) or "it didn't pass my checks")
+    return BotReply(text=text, route="error", sql=result.sql, chart_path=None)

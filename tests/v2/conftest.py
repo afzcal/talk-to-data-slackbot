@@ -38,3 +38,13 @@ def fresh_thread_memory(monkeypatch):
 
     for name in ("STORE", "ANSWERS", "PENDING", "REPLIED"):
         monkeypatch.setattr(thread_state, name, thread_state.ThreadStore(getattr(thread_state, name).max_threads))
+
+
+@pytest.fixture(autouse=True)
+def question_log(monkeypatch, tmp_path):
+    """Tests write the question log to a temporary folder, never to the repo's logs/."""
+    from slackbot.v2.response import logger
+
+    path = tmp_path / "logs" / "v2_questions.jsonl"
+    monkeypatch.setattr(logger, "LOG_FILE", path)
+    return path
