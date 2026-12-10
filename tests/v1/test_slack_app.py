@@ -138,3 +138,34 @@ def test_hello_logs_connection_count_and_warns_above_one(caplog):
 def test_create_app_builds_offline_with_listeners():
     app = create_app("xoxb-not-a-real-token", verify_token=False)
     assert len(app._listeners) == 2
+
+
+def test_run_warms_up_before_connecting(monkeypatch):
+    order = []
+
+    class FakeSocketClient:
+        def __init__(self):
+            self.message_listeners = []
+
+    class FakeHandler:
+        def __init__(self, app, app_token):
+            order.append(("handler", app_token))
+            self.client = FakeSocketClient()
+
+        def start(self):
+            order.append(("start", self.client.message_listeners == [on_hello]))
+
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-test")
+    monkeypatch.setattr(slack_app, "load_dotenv", lambda: None)
+    monkeypatch.setattr(bot, "warm_up", lambda: order.append(("warm_up",)))
+    monkeypatch.setattr(slack_app, "create_app", lambda token: order.append(("app", token)) or object())
+    monkeypatch.setattr(slack_app, "SocketModeHandler", FakeHandler)
+    slack_app.run()
+    assert order == [("warm_up",), ("app", "xoxb-test"), ("handler", "xapp-test"), ("start", True)]
+
+
+def test_each_reply_logs_its_time(answers, caplog):
+    with caplog.at_level(logging.INFO, logger=slack_app.logger.name):
+        handle_event(MENTION, FakeSlackClient())
+    assert any("Replied in" in r.getMessage() for r in caplog.records)

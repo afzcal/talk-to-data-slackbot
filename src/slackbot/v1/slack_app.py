@@ -6,6 +6,7 @@ Answers @mentions in channels and direct messages, in the message's thread. Read
 
 import logging
 import os
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -61,9 +62,11 @@ def handle_event(event: dict, client) -> None:
     message = parse_event(event)
     if message is None:
         return
+    started = time.perf_counter()
     client.chat_postMessage(channel=message.channel, thread_ts=message.thread_ts, text=WORKING_TEXT)
     reply = bot.answer(message.question, thread_id=message.thread_id, user_id=message.user_id)
     post_reply(client, message, reply)
+    logger.info("Replied in %.2fs, including Slack's posts.", time.perf_counter() - started)
 
 
 def register(app) -> None:
@@ -125,9 +128,17 @@ def create_app(bot_token: str, verify_token: bool = True) -> App:
 
 
 def run() -> None:
-    """Connect to Slack in Socket Mode and answer until stopped (Ctrl+C)."""
+    """Warm up, then connect to Slack in Socket Mode and answer until stopped (Ctrl+C).
+
+    The warm-up (Postgres patch, PandasAI and its datasets, the database connection, and
+    a first LLM call) happens before connecting, so the first question is as fast as the rest.
+    """
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    started = time.perf_counter()
+    bot.warm_up()
+    logger.info("Warmed up in %.1fs; connecting to Slack.", time.perf_counter() - started)
     app = create_app(os.environ["SLACK_BOT_TOKEN"])
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     handler.client.message_listeners.append(on_hello)
