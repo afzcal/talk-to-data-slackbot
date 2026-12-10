@@ -66,6 +66,7 @@ Decide what to do with the new message. Reply with a JSON object with these keys
 - "unit": "percent" for shares and rates (churn, conversion, share of users); "usd" for money; "minutes" for durations; "count" for counts; otherwise "none".
 - "assumed_period": the period you chose when the message needs one and gives none; otherwise "".
 - "title": for a chart, a short title with its period; otherwise "".
+Leave out keys that would be empty or false.
 
 Rules:
 - Ask one short question back when the message names no measure or is too vague to answer ("How are we doing?", "Which market is doing best?"): which measure (for example revenue, signups, churn, or active users) and which period.

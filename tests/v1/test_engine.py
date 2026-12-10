@@ -94,6 +94,7 @@ def test_build_prompt_has_sql_rules_context_and_question():
     assert "DATE_TRUNC" in prompt
     assert "No ROUND" in prompt
     assert "ratio between 0 and 1" in prompt
+    assert "COUNT(*) FILTER (WHERE" in prompt
 
 
 def test_build_prompt_for_a_dataframe_asks_for_rows_not_a_chart():

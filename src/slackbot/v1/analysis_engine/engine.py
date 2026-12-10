@@ -47,7 +47,8 @@ SQL_NOTES = """Notes for the Postgres SQL:
 - Cast to NUMERIC before dividing, e.g. CAST(x AS NUMERIC) / COUNT(*).
 - Group by month with DATE_TRUNC('month', column); never TO_CHAR.
 - Write no SQL comments.
-- Bound a period with >= its first day and < the first day of the next period."""
+- Bound a period with >= its first day and < the first day of the next period.
+- Keep it short, since the answer waits on it: one SELECT where you can, with COUNT(*) FILTER (WHERE ...) for conditional counts instead of CTEs, and Python without comments."""
 ROWS_NOTE = "Return the rows as a DataFrame; don't draw a chart."
 
 Kind = Literal["number", "string", "dataframe", "chart", "error"]

@@ -127,3 +127,4 @@ def test_system_prompt_describes_every_table_and_the_latest_month(llm):
         assert f"- {table}:" in system
     assert "August 2026" in system
     assert "JSON" in system
+    assert "Leave out keys that would be empty or false" in system
