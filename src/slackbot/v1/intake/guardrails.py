@@ -32,10 +32,17 @@ PERSONAL_TEXT = (
 )
 
 _IMPERATIVE_PREFIX = r"^\s*(please\s+|(can|could|would|will)\s+you\s+(please\s+)?|go ahead and\s+|i (want|need) you to\s+)?"
+# A command needs an object ("cancel my subscription", "set the price"), so "Cancel rate by plan" and
+# "Set up a chart" are questions, not commands.
+_OBJECT = (
+    r"\s+(the|a|an|my|our|their|his|her|its|this|that|these|those|all|every|each|any|some|it|them"
+    r"|users?|customers?|subscribers?|subscriptions?|payments?|trials?|sessions?|accounts?|plans?|prices?"
+    r"|records?|rows?|data|tables?|status)\b"
+)
 _CHANGE = [
     re.compile(
-        _IMPERATIVE_PREFIX + r"(change(?!\s+(in|of|from|over)\b)|update(?!\s+(me|us|on)\b)|delete|modify|edit|alter"
-        r"|truncate|rename|reset|overwrite|set|cancel|refund|deactivate|ban|insert)\b",
+        _IMPERATIVE_PREFIX + r"(change|update|delete|modify|edit|alter|truncate|rename|reset|overwrite|set|cancel|refund"
+        r"|deactivate|ban|insert)" + _OBJECT,
         re.IGNORECASE,
     ),
     re.compile(
@@ -49,6 +56,17 @@ _CHANGE = [
 _COUNTING = re.compile(
     r"\b(how many|number of|count of|share of|percent(age)? of|proportion of|fraction of)\b", re.IGNORECASE
 )
+# A measure of a group ("the churn rate for users who signed up in 2025") is about the group, not the people.
+_MEASURE = re.compile(
+    r"\b(how much|how long|rates?|average|avg|mean|median|revenue|churn|share|total|sum|percent(age)?|proportion"
+    r"|ratio|conversion|retention|length)\b",
+    re.IGNORECASE,
+)
+_WHO = (
+    r"who\s+(were|was|signed|churned|cancel+ed|paid|bought|subscribed|used|uses|has|have|had|joined|left|converted"
+    r"|listened|read)\b"
+)
+_GROUP_WHO = re.compile(r"\b(users|customers|subscribers|members|people|ones|those|everyone|anyone)\s+" + _WHO, re.IGNORECASE)
 _PERSONAL_ALWAYS = [
     re.compile(
         r"\b(e-?mails?|email addresses|phone numbers?|home addresses|street addresses|ip addresses|passwords?"
@@ -65,11 +83,8 @@ _PERSONAL_UNLESS_COUNTING = [
         re.IGNORECASE,
     ),
     re.compile(r"\b(which|what) (users|customers|subscribers|members|people)\b", re.IGNORECASE),
-    re.compile(
-        r"\bwho\s+(are|is|were|was|signed|churned|cancel+ed|paid|bought|subscribed|used|uses|has|have|had|joined"
-        r"|left|converted|listened|read)\b",
-        re.IGNORECASE,
-    ),
+    re.compile(r"\b" + _WHO, re.IGNORECASE),
+    re.compile(r"\bwho\s+(are|is)\s+(the |our )?(\w+ )?(users|customers|subscribers|members|people)\b", re.IGNORECASE),
     re.compile(r"\b(user|customer|subscriber)[\s-]level\b|\bindividual (users|customers|subscribers|records|rows)\b", re.IGNORECASE),
 ]
 
@@ -137,6 +152,15 @@ _MISSING = [
 ]
 
 
+def _asks_for_people(question: str) -> bool:
+    """True for a request for the people themselves (a list, IDs, or "who ..."), not a number about them."""
+    if _COUNTING.search(question):
+        return False
+    if _MEASURE.search(question):
+        question = _GROUP_WHO.sub(lambda match: match.group(1), question)
+    return any(p.search(question) for p in _PERSONAL_UNLESS_COUNTING)
+
+
 def screen(question: str) -> Refusal | None:
     """Return a refusal if the question must not reach the model, else None.
 
@@ -151,9 +175,7 @@ def screen(question: str) -> Refusal | None:
     """
     if any(p.search(question) for p in _CHANGE):
         return Refusal("change_data", CHANGE_TEXT)
-    if any(p.search(question) for p in _PERSONAL_ALWAYS) or (
-        not _COUNTING.search(question) and any(p.search(question) for p in _PERSONAL_UNLESS_COUNTING)
-    ):
+    if any(p.search(question) for p in _PERSONAL_ALWAYS) or _asks_for_people(question):
         return Refusal("personal_data", PERSONAL_TEXT)
     for pattern, text in _MISSING:
         if pattern.search(question):
