@@ -11,6 +11,7 @@ import os
 import re
 import threading
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Any, Literal
 
 import matplotlib
@@ -96,7 +97,7 @@ SAME_ROWS_HINT = (
     "SELECT list of a subquery (not directly in FROM), then for each one count over all the rows: the bottom is "
     "every row active at any point in it, and the top is the ones whose event date falls in it."
 )
-RATE_COLUMN = re.compile(r"rate|share|ratio|pct|percent|conversion|churn(?!ed)", re.IGNORECASE)
+RATE_WORDS = {"rate", "share", "ratio", "pct", "percent", "percentage", "proportion"}
 
 
 class EmptyResultError(ValueError):
@@ -107,22 +108,27 @@ class SameTopAndBottomError(ValueError):
     """A rate's top and bottom counted the same rows in every row; worth the one retry."""
 
 
-def same_top_and_bottom(value: Any) -> bool:
-    """True for rows of a rate whose top equals its bottom in every row: the rate is 1 (or 100) throughout.
+def _is_rate_name(name) -> bool:
+    return bool(RATE_WORDS & set(re.split(r"[^a-z]+", str(name).lower())))
 
-    Only for two or more rows, since a single 100% can be right.
+
+def same_top_and_bottom(value: Any) -> bool:
+    """True for rows of a rate whose top and bottom counts are the same in every row.
+
+    Needs a column named as a rate (rate, share, ratio, percent) at 1 or 100 in every row,
+    and two whole-number count columns beside it that are equal in every row. Plain counts,
+    durations, and a single row never count.
     """
     if not isinstance(value, pd.DataFrame) or len(value) < 2:
         return False
-    for column in value.columns:
-        values = value[column]
-        if not RATE_COLUMN.search(str(column)) or not pd.api.types.is_numeric_dtype(values):
-            continue
-        if pd.api.types.is_bool_dtype(values) or values.isna().any():
-            continue
-        if values.eq(1).all() or values.eq(100).all():
-            return True
-    return False
+    numeric = [
+        c for c in value.columns
+        if pd.api.types.is_numeric_dtype(value[c]) and not pd.api.types.is_bool_dtype(value[c]) and not value[c].isna().any()
+    ]
+    if not any(_is_rate_name(c) and (value[c].eq(1).all() or value[c].eq(100).all()) for c in numeric):
+        return False
+    counts = [c for c in numeric if not _is_rate_name(c) and (value[c] % 1 == 0).all() and (value[c] > 0).all()]
+    return any(value[a].eq(value[b]).all() for a, b in combinations(counts, 2))
 
 
 def is_empty(value: Any) -> bool:
@@ -178,17 +184,29 @@ class _RecordingAgent(Agent):
         self.start_new_conversation()
         self._state.output_type = output_type
         self._state.assign_prompt_id()
+        first = None
         try:
             response = self._run(self.generate_code(query))
             if not isinstance(response, ChartResponse) and is_empty(response.value):
                 raise EmptyResultError(EMPTY_HINT)
             if same_top_and_bottom(response.value):
+                first = response
                 raise SameTopAndBottomError(SAME_ROWS_HINT)
             return response
         except Exception as exc:  # noqa: BLE001 - any error, or an empty answer, gets the one retry
             logger.info("PandasAI attempt failed with %s; retrying once", type(exc).__name__)
             code = self._regenerate_code_after_error(self._state.last_code_generated, exc)
-        return self._run(code)
+            if first is None:
+                return self._run(code)
+        rows, queries = self.sql_rows, self.sql_queries
+        try:
+            retry = self._run(code)
+            if not is_empty(retry.value):
+                return retry
+        except Exception as retry_exc:  # noqa: BLE001 - a failed retry keeps the first answer, which may be right
+            logger.info("The retry after a 100%% rate failed with %s; keeping the first answer", type(retry_exc).__name__)
+        self.sql_rows, self.sql_queries = rows, queries
+        return first
 
 
 _lock = threading.Lock()
