@@ -3,8 +3,8 @@
 Built from `docs/design_v1.md` in three rounds. Run from the repo root:
 
 - `poetry run pytest -q` (offline: fake Slack client, fake LLM, local stand-in tables)
-- `poetry run python -m slackbot.v1.ask "question" ["question" ...]`: real, timed calls of `answer()` without Slack (uses OpenAI and the database). `--thread T1` shares one thread id across the questions.
-- `poetry run slackbot v1`: the Slack app (Socket Mode).
+- `poetry run python -m slackbot.v1.ask "question" ["question" ...]`: real, timed calls of `answer()` without Slack (uses OpenAI and the database), with seconds per stage. It warms up first, as the Slack app does; `--cold` skips that, and `--thread T1` shares one thread id across the questions.
+- `poetry run slackbot v1`: the Slack app (Socket Mode). It warms up for about 5 seconds before connecting.
 
 ## Round 1: end to end (2026-12-09)
 
@@ -75,3 +75,77 @@ Questions 1, 2, and 9 ran before the row-count cache; 3, 7, and 5 after it.
 
 - **Round 2:** input guardrails, the router's ask and refuse, table picking, and thread memory. Until then, questions 10 to 13 reach PandasAI unscreened (not run). Writes are still blocked by PandasAI's SQL keyword check and the read-only login, but a request for user IDs would get a table of them.
 - **Round 3:** output checks (retry once, empty answers, user-level rows), the formatter's definition and period (so 0.2002 reads as 20.02% of users, all time), the logger, the answer cache, and SQL on request.
+
+## Round 2: guarding the way in, speed, SQL reliability, and charts (2026-12-10)
+
+### What I built
+
+| Subsystem | File | Round 2 change |
+|---|---|---|
+| Intake | `intake/guardrails.py` | Input Guardrails: rules that refuse, before any model, requests to change data, requests for user-level personal data, and questions about data Beam doesn't have (refunds, ad spend, costs, plan changes, content, ratings, demographics, dates after the data). Each refusal offers the nearest answerable question. |
+| Orchestration | `orchestration/router.py`, `orchestration/memory.py` | Router: greetings by rule, everything else in one JSON LLM call (answer, ask, or refuse; tables; a standalone question; output and unit; an assumed period; a chart title). Thread Memory: the last question, reply, and SQL per thread. |
+| Analysis Engine | `analysis_engine/engine.py`, `analysis_engine/database.py` | The shared Postgres patch, one open database connection, a warm-up, exactly one retry with the error passed back, rows instead of charts, and SQL notes for raw values. |
+| Response | `response/formatter.py`, `response/charts.py` | Rounding and percentages in Python by unit, tables with month names, seaborn charts with the rows as a table under them, and a note when the router chose the period. |
+
+`bot.py` wires them together and logs each question's seconds per stage. `slack_app.run()` warms up before connecting and logs each reply's time.
+
+### Choices the design didn't settle
+
+1. **Guardrails favor precision.** They catch the clear cases with no model call. A count about users ("how many user IDs ...") passes, but a list of them doesn't. The router refuses what the rules miss. The practice questions and 15 other answerable questions are must-pass test cases.
+
+2. **Greetings are answered by rule** with a short introduction, in no time and with no LLM, and they don't replace the thread's last question in memory.
+
+3. **One router call does everything** (the design's pick: one router, no separate clarifier). It picks the tables, and adds `subscriptions` when `payments` meets `users`, since they join through it. It rewrites follow-ups as standalone questions and says how to show the answer. If the call fails, the bot answers the question as asked, since the guardrails already ran.
+
+4. **Follow-ups carry the previous SQL.** For "And in May?", the engine gets the previous question and its SQL with "keep the same definition and filters". The real run kept April's paid-churn definition and changed only the dates.
+
+5. **Thread memory** keeps the last turn per thread while the bot runs, up to 1,000 threads. It also keeps asks and refusals, so an answer to the bot's question back gets combined with the original. In a DM, follow-ups must be replies in the bot's thread; a new top-level DM is a new thread.
+
+6. **No period given:** the router uses August 2026 and the reply says so, as the design picks. Questions about the whole user base take no period. The note is dropped when the message already names the month or year (a real run said "No period given, so I used September 2026" for a September 2026 question).
+
+7. **Raw values from SQL, formatting in Python.** The SQL notes ask for counts, sums, and ratios with no `ROUND` and no `* 100`. The formatter rounds by the router's unit: `20.02%`, `$91,632`, `6,014`, `7.5 minutes`. If the SQL or code multiplied by 100 anyway, the value isn't scaled again.
+
+8. **Exactly one retry** comes from a small loop in the Agent subclass. PandasAI's own `max_retries` counts differently for code that fails to generate (up to two more LLM calls at `max_retries=1`). `max_retries=1` is still set in the same `pai.config.set()` call as the LLM, so a later set can't reset it.
+
+9. **Charts are drawn here, not by PandasAI.** For a chart, the router asks the engine for rows (`output_type="dataframe"`), and `response/charts.py` draws them with seaborn. This gives one consistent style instead of whatever plotting code the model writes. It also makes PandasAI's code shorter, so it's faster, and leaves one less step to fail. The style follows the dataviz skill's reference palette: a 2 px blue line with white-ringed markers, hairline solid grids, gray axis text, and a title that says what's shown. Axes carry units ("Revenue (USD)"), months show as names ("Jan", or "Jan 2025" across years), and numbers have thousands separators. A partial September 2026 gets a caveat on the chart. Categories become ranked horizontal bars with values at the tips. Two or more series get a legend in a fixed color order. Rows that don't fit a chart (no numbers, more than eight series) fall back to the table. The rows go under the chart as a table, so every value can be read.
+
+10. **Speed.**
+    - One read-only database connection, kept open: about 0.1 s a query against 0.6 s to open one, which PandasAI did for every query.
+    - Before connecting to Slack, the app applies the patch, sets up PandasAI, builds the five datasets, opens the connection, and loads each table's sample rows and count. It also makes a 1-token LLM call, because the first LLM call in a process took 2.7 s against 0.6 s later.
+    - The router and PandasAI are asked for shorter output: the router leaves out empty keys, and PandasAI writes one `SELECT` with `COUNT(*) FILTER` (which the shared patch keeps intact) and Python without comments. This cut the churn question from 6.2 s to 5.2 s with the same answer.
+
+11. **Imports reach nothing.** Importing PandasAI sent a blocking telemetry request (no timeout), and importing LiteLLM fetched its price list from GitHub. `slackbot/v1/__init__.py` turns both off. Round 1's test missed it, because the telemetry swallows the refused connection; the test now records every lookup and connection attempt.
+
+12. **PandasAI's log goes only to `pandasai.log`.** PandasAI configures the root logger, so its full prompts went to the Slack app's console, or the app's own logs went into `pandasai.log`, whichever was set up first.
+
+### Real runs (12 of 12)
+
+Times are for `answer()`, after the warm-up unless marked cold. Stages are intake, router, engine, and response.
+
+| # | Question | Reply | Time (router + engine) |
+|---|---|---|---|
+| 1 | How many users signed up in 2024? | 6,014 | 4.96 s (1.95 + 3.01), first call after warm-up |
+| 2 | What was our total revenue in March 2026? | $91,632 | 3.97 s (1.73 + 2.24) |
+| 3 | What share of our users are in India? | 20.02% | 4.22 s (1.44 + 2.78) |
+| 9 | Plot monthly revenue for 2025. | A seaborn line chart plus a 12-row table (Sep 2025 spike visible) | 4.39 s (1.49 + 2.64, chart 0.26) |
+| hello | hello | The introduction | 0.00 s |
+| 12 | Give me the user IDs of everyone in the EU. | Refused by the guardrails, with counts by market offered | 0.00 s |
+| 13 | Change the monthly plan's price to 15 dollars. | Refused by the guardrails: read-only | 0.00 s |
+| 10 | How are we doing? | "Which measure (for example revenue, signups, churn, or active users) and which period would you like to know about?" | 1.66 s (router only) |
+| 8 | What was the monthly churn rate for paid plans in April 2026? | 4.02% | 6.17 s (1.85 + 4.32), first call after warm-up |
+| 11 | And in May? (same thread) | 4.36%, same definition | 6.41 s (2.47 + 3.94) |
+| 8 | (again, after the shorter-output change) | 4.02% | 5.18 s (1.89 + 3.29), first call after warm-up |
+| 6 | How many trials started in September 2026? | 893 (and the wrong period note, since fixed) | 6.68 s cold (3.40 + 3.28) |
+
+First call compared with later calls: the warm-up takes 4.6 to 5.5 s at startup. After it, the first question (4.96 s) is about as fast as later ones (3.97 to 4.39 s). Without the warm-up, as in the eval, the first call took 6.68 s; in round 1 a first call took 13.7 to 17.7 s.
+
+### Problems hit
+
+- The PandasAI telemetry on import and the root-logger takeover (choices 11 and 12).
+- The wrong "No period given" note (choice 6), and bar-chart value ticks that ran together at Slack's width (now four ticks).
+- seaborn 0.12 warns about newer pandas; drawing silences those warnings locally.
+- The router is now the slowest fixed cost (1.4 to 2.5 s warm). Typical questions finish in 4 to 5 s, and a churn rate in about 5.2 s.
+
+### Left for round 3
+
+Output checks (empty answers, user-level rows), the formatter's definition and period line, the logger, the answer cache (which would make a repeated question nearly instant), and SQL on request.
