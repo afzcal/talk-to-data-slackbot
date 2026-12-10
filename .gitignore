@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+
+# PandasAI writes datasets/ with the database password in plain text, and charts in exports/.
+datasets/
+exports/
+pandasai.log
+
+logs/

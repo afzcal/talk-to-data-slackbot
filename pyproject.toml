@@ -1,0 +1,24 @@
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[project]
+name = "talk-to-data-slackbot"
+version = "0.1.0"
+description = "A Slackbot that answers questions about Beam's data in plain English, built twice: v1 and v2 (R2V2)."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = ["pandasai (==3.0.0)", "pandasai-sql (==0.1.7)", "pandasai-litellm (==0.0.1)", "slack-bolt (>=1.31.1,<2.0.0)", "python-dotenv (>=1.2.4,<2.0.0)", "pyyaml (>=6.0.4,<7.0.0)", "sqlalchemy (>=2.1.10,<3.0.0)", "psycopg2-binary (>=2.9.13,<3.0.0)"]
+
+[project.scripts]
+slackbot = "slackbot.main:main"
+
+[tool.poetry]
+packages = [{ include = "slackbot", from = "src" }]
+
+[dependency-groups]
+dev = ["pytest (>=9.2.0,<10.0.0)", "ruff (>=0.17.6,<0.18.0)"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
