@@ -135,3 +135,141 @@ First call against later calls: in round 1 the first question took 15.9 s, as ea
 
 - Output checks (including the 20-row cap), the footer, links stripped and previews off, the logger, `sql` replies, the verified questions, the out-of-scope list in PandasAI's prompt, and the engine in its own process without `SLACK_*` variables.
 - PandasAI's prompt still includes five sample rows per table, `user_id` among them. The design's views without personal columns belong with round 3's engine process.
+
+## Round 3: the rest of the design, and replies that read like answers (2026-12-10)
+
+Two sessions built this round: Claude Opus 5.5 started it (the verified questions and the engine's env loader), and Claude Fable 5.2 did the rest from `WORKLOG.md`.
+
+### What I built
+
+- **Verified questions** (`analysis_engine/verified.yaml`, `verified.py`): 19 question and SQL pairs, each checked against the database (`python -m slackbot.v2.analysis_engine.verified`: 19 of 19 match). A question the router matches to one runs that SQL directly, with no PandasAI. Other questions get up to two verified examples for their metric in PandasAI's prompt.
+- **Engine in its own process** (`analysis_engine/process.py`, `server.py`): the bot starts the engine as a child with no Slack variable in its environment and talks to it over pipes, one JSON line each way. A child that dies or doesn't answer in 45 seconds is stopped and replaced. PandasAI and LiteLLM each load the whole `.env` when imported, so the engine also drops Slack variables after its libraries load and before every request.
+- **Engine API** (`engine.py`, `pandasai_agent.py`): PandasAI's own retries are off; results carry their source ("verified query" or "AI-written SQL"), tokens, the prompt sent, and retry reasons. PandasAI always returns a dataframe with named columns. Its prompt lists what Beam's data doesn't cover. Errors leave the engine as one line with the database login scrubbed out.
+- **Router** (`orchestration/router.py`): loose parsing that can't raise on an odd reply; 12 metrics with plain-word labels and definitions; the period in words with its start and end dates; the verified question a message matches; the bot's own pending clarifying question; and a fourth action, `reformat`.
+- **Thread memory** (`orchestration/thread_state.py`): the last answer's data per thread (for reformatting), its SQL (also in the Slack metadata, for `sql` after a restart), the pending clarifying question, and which threads the bot has replied in.
+- **Rules** (`intake/rules.py`): `thread_request()` spots "sql" and reformat requests ("reformat that", "make it more readable", "as a table", "as a list", "plot it") from fixed word lists.
+- **Output checks** (`response/checks.py`): not empty, a rate or share between 0 and 100%, the SQL covers the period asked for, no ID or contact columns. A failed check or an engine error gets one retry with the reason and the SQL fed back; a second failure gets a reply that says limit, outage, or neither, with next steps.
+- **Opening sentence** (`response/sentence.py`, `llm.py`): one short LLM call writes it from the question, the terms, and the already formatted values. A sentence with a number it wasn't given, or a code-style name, is replaced by a plain one built from the terms.
+- **Formatter** (`response/formatter.py`, `dates.py`): the sentence, then a table with readable headers (20 rows at most), a list, or a chart with its numbers, then the footer: the definition, period, and filters on one line, and the data date, source, and `sql` hint on the next. Links and Slack pings are stripped from everything the bot posts.
+- **Charts** (`response/charts.py`): every value axis includes zero. A monthly chart stops at August 2026 and says why September isn't plotted.
+- **Logger** (`response/logger.py`): one JSON line per question in `logs/v2_questions.jsonl` (question, route, checks, SQL, answer, rows, tokens, seconds per stage, retry reasons, and PandasAI's prompt).
+- **`bot.py`**: rules, thread requests from memory, router, engine with one retry, checks, sentence, formatter, log, thread memory.
+- **`slack_app.py`, `intake/parser.py`**: a channel thread reply without a mention is answered only in a thread the bot has replied in (Slack is asked once per thread after a restart); `message` events that mention anyone are dropped; a chart goes out as one message with its text; link previews are off.
+
+Tests: 423 in `tests/v2/`, all offline (`pytest -q` runs 432 with the shared tests).
+
+### Choices the design didn't settle
+
+1. **The opening sentence is a second small LLM call on the Response side.** It only sees values the formatter already wrote, and it's checked before use. Cost: 0.9 to 2.0 seconds per answer.
+2. **The footer is two italic lines.** The owner asked for one short line with the definition and period; the design's data date, source, and `sql` hint go on a second line.
+3. **A verified match is the router's call, or exact wording.** The router picks from the 19 ids in its prompt; a question that reads word for word like a verified one gets its id in code. The verified entry supplies the metric and, when missing, the period.
+4. **One retry, ours.** PandasAI's retries are off. Our retry carries the error or the failed check plus the SQL, drops any verified id, and is skipped after a limit (a timeout).
+5. **A result that fails its checks twice isn't shown.** The reply says why in plain words.
+6. **The rate check looks at columns named like a rate, or a lone column of fractions.** Whole numbers elsewhere are counts, whatever unit the router guessed.
+7. **Reformatting is served from memory.** Rules catch the clear requests with no LLM call; the router's `reformat` action catches the rest. Without a named layout it cycles: sentence or table to list, list or chart to table. After a restart the data is gone, and the bot says so.
+8. **Any reply from the bot makes a thread its own**, including a clarifying question, so the answer to it needs no mention. A thread message that mentions someone else is left to them.
+9. **Only the bot's own clarifying question goes back to the router**, not the asker's earlier message, in line with the design's rule on raw messages.
+10. **A chart is one `files_upload_v2` with the reply as its comment.** An upload can't carry metadata, so a chart answer's thread state lives in memory only.
+11. **Every value axis includes zero**, rates too.
+12. **The database views without personal columns aren't built**: the login can't create views. The output check on ID and contact columns stands in.
+
+### Real runs: 12 `answer()` calls
+
+Three batches plus one last call, each in a fresh process with warm-up first (6.4 to 8.6 seconds). Every number matches the database check in `verified.yaml`.
+
+| # | Question | Reply's first line | Route | Seconds |
+|---|---|---|---|---|
+| 1 | 8 | The monthly churn rate for paid plans in April 2026 was 4.02%, with 322 of the 8,013 paid subscriptions active that month ending. | answer, verified | 3.93 |
+| 2 | 11, after 8 | The monthly churn rate for paid plans in May 2026 was 4.36%, with 346 churned subscriptions out of 7,938 active subscriptions. | answer, AI-written SQL | 8.10 |
+| 3 | "can you reformat that", same thread | The same sentence, then the three values as a list | answer, rule | 0.00 |
+| 4 | "sql", same thread | Here's the query behind my last answer in this thread (AI-written SQL): ... | answer, rule | 0.00 |
+| 5 | 2 | Total revenue, defined as cash collected from all payments charged, in March 2026 was \$91,632. | answer, verified | 2.76 |
+| 6 | 9 | Monthly revenue for Beam in 2025 ranged from \$40,690 in January to a peak of \$93,980 in September. (then the 12 months as a table, and the chart) | answer, verified | 4.53 |
+| 7 | 5 | I got a result but I'm not showing it, because a rate came out below 0% or above 100%. ... | error | 4.84 |
+| 8 | 7 | Revenue in 2024 came from four payment methods, with Card leading at \$185,530 and Apple Pay the lowest at \$55,690. (then the table) | answer, verified | 2.58 |
+| 9 | 10 | To see how Beam is doing, do you mean revenue, active paid subscriptions, or churn rate, and for August 2026 or the last three months? | ask | 1.41 |
+| 10 | 5, after the fix | Most users signed up on the Web device type, with 10,466 users through 24 September 2026. (then the table) | answer, verified | 2.84 |
+| 11 | 6 | The number of trials started in September 2026 through the 24th was 893. | answer, verified | 3.58 |
+| 12 | 2, final code | Total revenue in March 2026 was \$91,632. | answer, verified | 7.11 |
+
+Calls 3 and 4 reached neither OpenAI nor the database; they're counted anyway. Questions 1, 3, 4, 12, and 13 weren't asked for real this round. All 19 verified questions also went through `answer()` in a dry run with no OpenAI call (a hand-made router decision and the fallback sentence; `.scratch/dry_run.py`), which doesn't count.
+
+### Seconds per stage
+
+| Call | Router | Engine | Response (sentence, chart) | Total |
+|---|---|---|---|---|
+| 8, verified, first after warm-up | 2.31 | 0.13 | 1.48 | 3.93 |
+| 11, PandasAI | 2.74 | 4.37 | 0.98 | 8.10 |
+| 2, verified | 1.54 | 0.11 | 1.11 | 2.76 |
+| 9, verified, chart | 2.59 | 0.14 | 1.80 | 4.53 |
+| 7, verified | 1.42 | 0.11 | 1.05 | 2.58 |
+| 5, verified | 1.81 | 0.12 | 0.90 | 2.84 |
+| 6, verified | 2.60 | 0.10 | 0.87 | 3.58 |
+| 2 again, first after warm-up | 4.94 | 0.14 | 2.02 | 7.11 |
+
+A verified answer spends about 0.1 seconds in the engine; the rest is the two LLM calls. The router is slower than in round 2 (0.7 to 1.4 seconds then): its prompt grew to about 2,000 tokens with the 19 verified ids, and it writes more keys. The 4.94 seconds in the last call is OpenAI's latency on that call; the same question took 1.54 seconds earlier.
+
+### Three replies, before and after
+
+Question 2, "What was our total revenue in March 2026?"
+
+Before (round 2):
+
+```
+*$91,632*
+_revenue · March 2026_
+```
+
+After:
+
+```
+Total revenue in March 2026 was $91,632.
+_Revenue is cash collected: the total of all payments charged in the period. Period: March 2026._
+_Data through 24 September 2026. Source: verified query. Reply_ `sql` _to see the query._
+```
+
+Question 8, "What was the monthly churn rate for paid plans in April 2026?"
+
+Before:
+
+```
+*4.02%*
+_churn_rate · April 2026 · paid plans_
+```
+
+After:
+
+```
+The monthly churn rate for paid plans in April 2026 was 4.02%, with 322 of the 8,013 paid subscriptions active that month ending.
+_Churn rate is the paid subscriptions that ended in the month, divided by the paid subscriptions active at any point in that month. Period: April 2026. Filters: paid plans._
+_Data through 24 September 2026. Source: verified query. Reply_ `sql` _to see the query._
+```
+
+Question 9, "Plot monthly revenue for 2025."
+
+Before: `*Monthly revenue, 2025*` and `_revenue · each month of 2025_`, with the chart as a separate message and its value axis starting near \$40,000.
+
+After, as one message with the chart, whose value axis starts at \$0:
+
+```
+Monthly revenue for Beam in 2025 ranged from $40,690 in January to a peak of $93,980 in September.
+(a table of the 12 months, January 2025 $40,690 to December 2025 $67,520)
+_Revenue is cash collected: the total of all payments charged in the period. Period: 2025._
+_Data through 24 September 2026. Source: verified query. Reply_ `sql` _to see the query._
+```
+
+### Problems hit
+
+- **Question 5 failed in its first real run.** The router gave "Which device type do most users sign up on?" the unit percent; the verified query returns users per device, and the rate check read 10,466 users as a rate above 100%. The retry through PandasAI then wrote a wrong share (it divided by the number of groups), which the check rightly stopped. Fixed in the check and in the router's hints; the second run answered.
+- **PandasAI and LiteLLM load the whole `.env` on import.** That put 6 Slack variables back into the engine process. Fixed by dropping them after the libraries load; the real engine reports 0 after warm-up. The `.env` file itself is still readable from the engine's working folder, which only a sandbox or a separate engine `.env` would close.
+- **The router left the verified id off "And in May?"**, so that follow-up took the PandasAI path (8.1 seconds, correct). A rewritten question that reads exactly like a verified one now gets its id in code. This fix is unit-tested but wasn't re-run for real: the 12 calls were used.
+- **The model once named a metric after the verified id** ("signups_by_device"), leaving the reply without a definition line. A verified match now supplies its own metric. Also unit-tested only.
+- **Commit `a965a8b` (the sentence writer) only passes its tests from `bddecd8` on**, which rewrites the formatter it imports; the suite fails in between. Revert the two together.
+
+### Left undone
+
+- Database views without personal columns (no CREATE grant). PandasAI's prompt still carries five sample rows per table, ids included.
+- Reformatting after a restart, and thread state on chart answers (both live in memory only).
+- Reformat requests beyond table, list, and chart, such as "in thousands" or "sort ascending".
+- Nothing was seen in Slack: the split-italic footer, the chart as one message, and unmentioned thread replies are tested with a fake client only.
+- Not tried: using the router's real prompt in the warm-up call, which might speed up the first question (OpenAI caches long prompt prefixes).
