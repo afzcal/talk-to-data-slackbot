@@ -149,6 +149,18 @@ def split_partial_month(df: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
     return df[~partial].reset_index(drop=True), bool(partial.any())
 
 
+def drop_after_data(df: pd.DataFrame) -> pd.DataFrame:
+    """Rows dated after the data ends (2026-09-24) left out; yearly rows and rows without dates come back as they are."""
+    times = df.copy()
+    time = _time_column(times, "")
+    if time is None or is_yearly(times[time]):
+        return df
+    keep = (times[time] <= DATA_END).to_numpy()
+    if keep.all() or not keep.any():
+        return df
+    return df[keep].reset_index(drop=True)
+
+
 def partial_year(df: pd.DataFrame) -> bool:
     """Whether yearly rows include the partial year, 2026."""
     df = df.copy()

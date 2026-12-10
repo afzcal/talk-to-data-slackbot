@@ -148,7 +148,8 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
     with _stage(timings, "response"):
         formatted = _format(record, result, decision)
     reply = formatted.reply
-    if reply["route"] == "answer" and not leaks_secret(reply["text"], reply["sql"]):
+    found = result.kind == "chart" or not engine.is_empty(result.value)
+    if reply["route"] == "answer" and found and not leaks_secret(reply["text"], reply["sql"]):
         entry = Cached(reply, result, decision, formatted.wording)
         _cache.put(standalone_key, entry)
         if previous is None:

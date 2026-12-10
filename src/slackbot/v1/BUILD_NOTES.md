@@ -316,3 +316,24 @@ All after the warm-up. My own read-only SQL matched every number below.
 Monthly paid churn in 2025 from my SQL (ended of active): January 24 of 4,123 (0.58%), February 17 of 4,318 (0.39%), March 27 of 4,561 (0.59%), April 41 of 4,781 (0.86%), May 30 of 5,019 (0.60%), June 32 of 5,267 (0.61%), July 34 of 5,503 (0.62%), August 34 of 5,724 (0.59%), September 60 of 7,235 (0.83%), October 129 of 7,257 (1.78%), November 134 of 7,329 (1.83%), December 148 of 7,469 (1.98%). Both series wordings matched every month.
 
 The three "fallback line" runs led to the last change: one direct writer call (not an `answer()` call) showed the model writing "10336 of 31165. 31165 is ..." with the numbers in place of the placeholders.
+
+### After the round 4 review
+
+A fresh review of the three commits found five Important issues. Fixed in the owner's order, plus one from the owner. Minor 6 (the data-start reply drops the day) is left for later.
+
+1. **The 100% check fires only on equal counts** (`e6ca746`, review 3). It needs a column named as a rate (rate, share, ratio, percent, as whole words, so "duration" no longer matches) at 100% in every row, plus two whole-number count columns that are equal in every row. Plain counts and durations never fire it. When the retry fails or comes back empty, the first answer is kept, since a rate can be 100% by definition.
+2. **"None found" isn't cached** (`4cb510e`, review 2). Only answers that found something go into the answer cache.
+3. **Months after the data ends are left out** (`15dc23e`, from the owner). Rows dated after 2026-09-24 are dropped from tables and charts. A partial September keeps the existing rule: the table says how many days it has, and the chart stops at August.
+4. **The counts line must give the answer's rate** (`e2d24f7`, review 5). The counts are shown only when top ÷ bottom, as a percentage to two decimals, equals the rate shown. That applies to `numerator` and `denominator` columns too. If several pairs fit (any count over zero fits a 0% rate), the line is left out.
+5. **A failed writer call keeps the period** (`3ea8ac1`, review 1). The counts come with the period read from the SQL.
+6. **The months-first recipe is scoped** (this commit, review 4). It's now for rates over the rows active in each month, such as churn. Rates whose rows belong to one month by a date of their own, such as trial conversion by start month, keep grouping by that date.
+
+Real runs (3 of 4):
+
+| Question | Route | First line, then the calculation line | Seconds |
+|---|---|---|---|
+| Show churn by month for 2026 | answer | Churn rates in 2026 ranged from 1.56% in February to 4.49% in August ... Chart and table through August 2026, with the partial-September note. No months after the data. | 8.2 |
+| What was the trial conversion rate by start month in 2026? | answer | ... 53.14% in August and 53.57% in September. Grouped by start month, no retry. | 5.7 |
+| What was churn in April 2025? | answer | Churn in April 2025 was 0.86%. / 41 of 4,781. 4,781 is the paid subscriptions active at any point in April 2025, and 41 is the ones that ended in April 2025. | 6.0 |
+
+April 2025 (41 of 4,781) matches my earlier read-only series. April and May 2026 (4.02%, 4.36%) match earlier rounds. The trial conversion run divided converted trials by converted plus canceled ones, rather than by the trials whose 14 days are over, as the semantic layer defines it. That's outside these fixes.

@@ -286,3 +286,36 @@ def test_a_rate_without_counts_in_its_rows_keeps_the_definition_line(writes_coun
     text = format_reply(EngineResult("number", 0.2002, "SELECT ...", rows=rows), decision(unit="percent")).reply["text"]
     assert writes_counts == [None]
     assert text.endswith("_The definition._")
+
+
+def test_months_after_the_data_ends_are_left_out_and_september_is_called_partial(writes):
+    calls = writes(sentence="Churn rose.", definition="Churn by month in 2026.")
+    months = pd.date_range("2026-01-01", "2026-12-01", freq="MS", tz="UTC")
+    rates = [0.02] * 9 + [0.0115, 0.004, 0.0]
+    df = pd.DataFrame({"month": months, "churn_rate": rates})
+    text = format_reply(EngineResult("dataframe", df, "SELECT ..."), decision(output="table", unit="percent")).reply["text"]
+    assert "September 2026" in text
+    assert "October 2026" not in text and "December 2026" not in text
+    assert "September 2026 has 24 days of data so far." in text
+    assert "October" not in calls[0]["table"]
+
+
+@pytest.mark.parametrize(
+    "rows, value",
+    [
+        (pd.DataFrame({"numerator": [27], "denominator": [4561]}), 1 - 27 / 4561),
+        (pd.DataFrame({"year": [2025], "ended": [0], "active": [4561]}), 0.0),
+    ],
+)
+def test_counts_that_dont_give_the_answers_rate_are_left_out(writes_counts, rows, value):
+    text = format_reply(EngineResult("number", value, "SELECT ...", rows=rows), decision(unit="percent")).reply["text"]
+    assert writes_counts == [None]
+    assert text.endswith("_The definition._")
+
+
+def test_a_failed_writer_call_keeps_the_counts_and_the_period_from_the_sql():
+    sql = "SELECT COUNT(*) AS numerator FROM subscriptions WHERE end_date >= '2025-03-01' AND end_date < '2025-04-01'"
+    rows = pd.DataFrame({"numerator": [27], "denominator": [4561]})
+    text = format_reply(EngineResult("number", 27 / 4561, sql, rows=rows), decision(unit="percent")).reply["text"]
+    assert text.endswith("_27 of 4,561. Period: March 1, 2025 to March 31, 2025. "
+                         "Ask me for the SQL to see exactly what was counted._")

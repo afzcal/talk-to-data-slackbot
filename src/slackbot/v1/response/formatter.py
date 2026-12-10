@@ -8,7 +8,6 @@ headers come from the writer; the output checks run first.
 """
 
 import calendar
-import math
 import numbers
 import re
 from dataclasses import dataclass
@@ -26,6 +25,7 @@ from slackbot.v1.response.charts import (
     _pretty,
     axis_label,
     draw_chart,
+    drop_after_data,
     is_year_number,
     is_yearly,
     partial_year,
@@ -181,11 +181,12 @@ def _bullets(shown: pd.DataFrame, headers: list[str]) -> str:
     return "\n".join(lines)
 
 
-def rate_counts(result: EngineResult, unit: str) -> tuple[int, int] | None:
+def rate_counts(result: EngineResult, unit: str, shown: str) -> tuple[int, int] | None:
     """A single rate's top and bottom counts, from the row its last query returned, or None.
 
-    Columns named numerator and denominator come first; otherwise the two whole-number
-    columns whose ratio is the answer.
+    The counts must give the answer's rate as shown (``shown``, to its rounding): columns
+    named numerator and denominator first, otherwise the one pair of whole-number columns
+    that does. Several pairs that fit (as any count over zero does for a 0% rate) give None.
     """
     rows = result.rows
     if unit != "percent" or result.kind != "number" or not isinstance(rows, pd.DataFrame) or len(rows) != 1:
@@ -198,13 +199,15 @@ def rate_counts(result: EngineResult, unit: str) -> tuple[int, int] | None:
             continue
         if not pd.api.types.is_bool_dtype(rows[column]) and number >= 0 and number.is_integer():
             counts[str(column).lower()] = int(number)
-    if counts.get("denominator") and "numerator" in counts:
-        return counts["numerator"], counts["denominator"]
-    value = float(result.value)
-    for (_, top), (_, bottom) in permutations(counts.items(), 2):
-        if 0 < bottom and top <= bottom and any(math.isclose(top / bottom, v, rel_tol=1e-6) for v in (value, value / 100)):
-            return top, bottom
-    return None
+
+    def fits(top: int, bottom: int) -> bool:
+        return 0 < bottom and top <= bottom and format_value(top / bottom, "percent") == shown
+
+    if "numerator" in counts and "denominator" in counts:
+        pair = counts["numerator"], counts["denominator"]
+        return pair if fits(*pair) else None
+    pairs = {(top, bottom) for (_, top), (_, bottom) in permutations(counts.items(), 2) if fits(top, bottom)}
+    return pairs.pop() if len(pairs) == 1 else None
 
 
 def _period_note(decision: Decision) -> str | None:
@@ -248,7 +251,7 @@ def format_reply(
     if result.kind == "number":
         scaled = bool(TIMES_100.search(f"{result.sql or ''}\n{result.code or ''}"))
         value = format_value(result.value, unit, already_percent=scaled)
-        wording = wording or write(decision.question, result.sql, value=value, counts=rate_counts(result, unit))
+        wording = wording or write(decision.question, result.sql, value=value, counts=rate_counts(result, unit, value))
         body = wording.sentence
     elif result.kind == "string":
         wording = wording or write(decision.question, result.sql, text=str(result.value))
@@ -257,7 +260,7 @@ def format_reply(
         wording = wording or Wording(CHART_TEXT, "")
         body, chart_path = wording.sentence, result.chart_path
     else:
-        df = _ranked(result.value)
+        df = _ranked(drop_after_data(result.value))
         plotted, had_partial = split_partial_month(df)
         if shape == "chart":
             try:
@@ -279,6 +282,10 @@ def format_reply(
         rows = _bullets(shown, headers) if shape == "list" else _table(shown, headers, len(df))
         body = f"{wording.sentence}\n{rows}"
 
-    lines = [body, f"_{wording.calculation or wording.definition or fallback_definition(result.sql)}_"]
+    definition = wording.definition or fallback_definition(result.sql)
+    last = wording.calculation or definition
+    if wording.calculation and not wording.definition:
+        last = f"{wording.calculation} {definition}"
+    lines = [body, f"_{last}_"]
     lines += [note for note in (_period_note(decision), *notes) if note]
     return Formatted(BotReply(text="\n".join(lines), route="answer", sql=result.sql, chart_path=chart_path), wording)

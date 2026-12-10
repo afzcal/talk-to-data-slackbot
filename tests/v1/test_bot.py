@@ -355,3 +355,13 @@ def test_a_period_inside_the_data_goes_to_the_engine(monkeypatch, routes):
                     unit="count", period_end="2026-09-01"))
     bot.answer("How many trials started in August 2026?")
     assert len(calls) == 1
+
+
+def test_none_found_is_not_cached(monkeypatch, routes):
+    calls = []
+    monkeypatch.setattr(engine, "run", lambda *a, **k: calls.append(a) or EngineResult("number", None, "SELECT 1"))
+    routes(APRIL)
+    first = bot.answer("What was churn for the gold plan?")
+    second = bot.answer("What was churn for the gold plan?")
+    assert first["text"].startswith("None found") and second["text"].startswith("None found")
+    assert len(calls) == 2

@@ -274,7 +274,9 @@ GOOD_ROWS = (
 def test_the_notes_lay_out_the_months_first_for_a_rate_over_months():
     prompt = build_prompt("Churn by month in 2025")
     assert "(SELECT generate_series(" in prompt
-    assert "never group" in prompt.lower()
+    assert "active at any point in each month, such as churn" in prompt
+    assert "never group rows by one of their own dates" not in prompt
+    assert "trial conversion by start month" in prompt and "keep grouping by that date" in prompt
     assert "start of the month" in prompt
 
 
@@ -288,8 +290,10 @@ def test_the_months_pattern_in_the_notes_passes_pandasais_table_check():
 @pytest.mark.parametrize(
     "frame, same",
     [
-        (pd.DataFrame({"month": [1, 2, 3], "churn_rate": [1.0, 1.0, 1.0]}), True),
-        (pd.DataFrame({"month": [1, 2], "conversion_pct": [100.0, 100.0]}), True),
+        (pd.DataFrame({"month": [1, 2, 3], "churn_rate": [1.0, 1.0, 1.0]}), False),
+        (pd.DataFrame({"month": [1, 2], "ended": [3, 4], "active": [3, 4], "conversion_pct": [100.0, 100.0]}), True),
+        (pd.DataFrame({"month": [1, 2], "avg_duration": [100.0, 100.0], "a": [5, 6], "b": [5, 6]}), False),
+        (pd.DataFrame({"month": [1, 2], "conversions": [100, 100], "trials": [100, 100]}), False),
         (pd.DataFrame({"month": [1, 2], "churned": [5, 7], "active": [5, 7], "rate": [1.0, 1.0]}), True),
         (pd.DataFrame({"month": [1, 2, 3], "churn_rate": [0.04, 1.0, 0.05]}), False),
         (pd.DataFrame({"month": [1], "churn_rate": [1.0]}), False),
@@ -338,3 +342,12 @@ def test_the_rows_of_the_last_query_come_back_with_the_answer(local_users):
 
 def test_the_notes_ask_a_rate_for_its_counts():
     assert "numerator and denominator" in build_prompt("What share of users are on iOS?")
+
+
+
+def test_when_the_retry_fails_the_first_100_percent_rows_are_kept(local_users):
+    llm = local_users(ALL_RATES_ONE, BAD_COLUMN)
+    result = engine.run("Share of trials started on the signup day, by week", ["users"], output_type="dataframe")
+    assert result.kind == "dataframe"
+    assert list(result.value["churn_rate"]) == [1.0, 1.0, 1.0]
+    assert len(llm.prompts) == 2
