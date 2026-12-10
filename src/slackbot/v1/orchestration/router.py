@@ -45,6 +45,17 @@ RESHAPES = [
     ("chart", re.compile(r"\b(as|in|into) (a )?(chart|graph|plot)\b|^\s*(plot|chart|graph) (it|that|this|them)\b", re.IGNORECASE)),
     ("list", re.compile(r"\b(re-?format|readable|clearer|easier to read|as (a )?list|bullet)", re.IGNORECASE)),
 ]
+# The rule-based reshape takes only short messages about the last answer. Anything that names a
+# measure, a breakdown, or a period is a new question, so it goes to the LLM, which can still say "reshape".
+MAX_RESHAPE_WORDS = 8
+NEW_QUESTION = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|September|October|November|December|\d{4}|years?|yearly"
+    r"|months?|monthly|quarters?|weeks?|weekly|days?|daily|today|yesterday|ytd|q[1-4]|revenue|churn|signups?"
+    r"|sign-ups?|users?|subscriptions?|payments?|sessions?|trials?|minutes|rates?|share|conversion|average|total"
+    r"|markets?|countr(y|ies)|devices?|plans?|methods?|activity)\b",
+    re.IGNORECASE,
+)
+SQL_REFERENCE = re.compile(r"\b(the|that|this|your|you|last|previous|it)\b", re.IGNORECASE)
 THANKS = re.compile(r"\b(thanks|thank you|thx|ty|cheers)\b", re.IGNORECASE)
 HELLO_TEXT = (
     "Hi! I answer questions about Beam's data: users, subscriptions, payments, sessions, and trials, "
@@ -181,9 +192,12 @@ def _assumed_period(value, question: str) -> str:
 
 
 def reshape_request(message: str) -> str | None:
-    """The shape asked for when a message is about the last answer ("show it as a table"), else None."""
+    """The shape asked for when a short message is about the last answer ("show it as a table"), else None."""
+    if len(message.split()) > MAX_RESHAPE_WORDS or NEW_QUESTION.search(message):
+        return None
     for shape, pattern in RESHAPES:
-        if pattern.search(message) and (shape == "sql" or BACK_REFERENCE.search(message)):
+        reference = SQL_REFERENCE if shape == "sql" else BACK_REFERENCE
+        if pattern.search(message) and reference.search(message):
             return shape
     return None
 

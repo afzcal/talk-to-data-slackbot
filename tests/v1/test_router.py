@@ -195,3 +195,20 @@ def test_the_llm_can_ask_for_a_reshape_too(llm):
     llm({"action": "reshape", "output": "table"})
     decision = route("could you lay those numbers out in rows and columns", previous=APRIL)
     assert (decision.action, decision.output) == ("reshape", "table")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Can you query churn for June 2026?",
+        "What query would give revenue by plan for 2025?",
+        "Now show revenue by payment method for that month as a table",
+        "What about this year, in a chart?",
+        "Plot that for every month of 2025",
+    ],
+)
+def test_a_new_question_that_mentions_a_shape_goes_to_the_llm(llm, message):
+    calls = llm({"action": "answer", "question": message, "follow_up": True, "tables": ["payments"], "output": "table"})
+    decision = route(message, previous=APRIL)
+    assert decision.action == "answer"
+    assert len(calls) == 1
