@@ -1,11 +1,11 @@
 """The analysis engine's own process: one JSON request per line on stdin, one JSON reply per line on stdout.
 
-``process.EngineProcess`` starts it with ``python -m`` and no Slack
-variable in its environment; it loads only the database login, the OpenAI
-key, and the model name from ``.env``. PandasAI and the code it generates
-run here, away from the Slack tokens. PandasAI and LiteLLM both load the
-whole ``.env`` when imported, so the Slack variables are dropped again
-after the libraries load and before every request.
+``process.EngineProcess`` starts it with ``python -m`` and an allowlisted
+environment; it loads only the database login, the OpenAI key, and the
+model name from ``.env``. PandasAI and the code it generates run here,
+away from the Slack tokens. PandasAI and LiteLLM both load the whole
+``.env`` when imported, so the Slack variables are dropped again after
+the libraries load and before every request.
 
 Requests: ``{"op": "ping"}`` (load the libraries), ``{"op": "warm_up"}``,
 and ``{"op": "run", "request": {...}}``.

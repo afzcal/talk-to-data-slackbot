@@ -13,6 +13,10 @@ from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 DEFAULT_MODEL = "gpt-4.1-mini"
 ENGINE_KEYS = ("DB_", "OPENAI_", "LLM_MODEL")
+# Besides its own settings, the engine process starts with where programs and the home folder are, the locale,
+# the temp folder, and the switches library_defaults() sets. Nothing else of the bot's environment goes in.
+ENGINE_BASICS = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ")
+LIBRARY_SWITCHES = ("SCARF_NO_ANALYTICS", "LITELLM_LOCAL_MODEL_COST_MAP", "MPLBACKEND")
 
 
 def library_defaults() -> None:
@@ -45,8 +49,14 @@ def load_engine_env() -> None:
 
 
 def engine_environment(environ: dict) -> dict:
-    """Return a copy of ``environ`` without any Slack variable, for the engine process."""
-    return {name: value for name, value in environ.items() if "SLACK" not in name.upper()}
+    """Return what the engine process starts with: an allowlist, not a copy of the bot's environment.
+
+    The engine runs code a model wrote, so it gets its own settings (the
+    ``DB_*`` and ``OPENAI_*`` variables and ``LLM_MODEL``), the library
+    switches, and a few basics, and no other secret the bot's shell holds.
+    """
+    kept = ENGINE_BASICS + LIBRARY_SWITCHES
+    return {name: value for name, value in environ.items() if name in kept or name.startswith(ENGINE_KEYS)}
 
 
 def drop_slack_variables() -> int:

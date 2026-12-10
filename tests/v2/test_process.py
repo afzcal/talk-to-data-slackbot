@@ -20,7 +20,8 @@ for line in sys.stdin:
     if message["op"] == "hang":
         time.sleep(60)
     slack = sorted(name for name in os.environ if "SLACK" in name.upper())
-    print(json.dumps({"ok": True, "echo": message, "pid": os.getpid(), "slack": slack, "cwd": os.getcwd()}), flush=True)
+    reply = {"ok": True, "echo": message, "pid": os.getpid(), "slack": slack, "cwd": os.getcwd(), "names": sorted(os.environ)}
+    print(json.dumps(reply), flush=True)
 """
 
 
@@ -45,12 +46,15 @@ def test_one_child_answers_request_after_request(child):
     assert first["pid"] == second["pid"]
 
 
-def test_the_child_starts_in_the_repo_root_without_any_slack_variable(child, monkeypatch):
+def test_the_child_starts_in_the_repo_root_with_only_the_allowlisted_variables(child, monkeypatch):
     monkeypatch.setenv("V2_SLACK_BOT_TOKEN", "xoxb-v2")
     monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-v1")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp-in-the-bots-shell")
     monkeypatch.setenv("DB_HOST", "db.example.invalid")
     reply = child.call({"op": "run"})
     assert reply["slack"] == []
+    assert "GITHUB_TOKEN" not in reply["names"]
+    assert {"DB_HOST", "PATH"} <= set(reply["names"])
     assert reply["cwd"] == str(process.REPO_ROOT)
 
 

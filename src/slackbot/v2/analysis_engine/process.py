@@ -1,7 +1,9 @@
 """The bot's side of the analysis engine: start it as its own process and talk to it over pipes.
 
-The engine process gets the bot's environment without any Slack variable,
-so the code PandasAI generates and runs there can't reach a Slack token.
+The engine process starts with an allowlisted environment
+(``env.engine_environment``): its own settings and a few basics, so the
+code PandasAI generates and runs there finds no Slack token and no other
+secret from the bot's shell.
 Each request is one JSON line in and one JSON line out. A child that dies
 or doesn't answer in time is stopped, and the next request starts a new one.
 """
