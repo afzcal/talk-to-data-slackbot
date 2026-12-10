@@ -73,10 +73,22 @@ def on_hello(message: dict) -> None:
         logger.warning("Another process is connected as R2V2 and will get some of the messages.")
 
 
+def _log_to_console() -> None:
+    # Only the bot's own logger: PandasAI sets up the root logger to write
+    # its prompts and code to pandasai.log, and that should stay there.
+    package_logger = logging.getLogger("slackbot")
+    if not package_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        package_logger.addHandler(handler)
+    package_logger.setLevel(logging.INFO)
+    package_logger.propagate = False
+
+
 def run() -> None:
     """Connect R2V2 in Socket Mode and answer until stopped (Ctrl+C)."""
     load_dotenv()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    _log_to_console()
     app = App(
         token=os.environ["V2_SLACK_BOT_TOKEN"],
         signing_secret="",

@@ -162,7 +162,17 @@ class FakeHandler:
         self.started = True
 
 
-def test_run_connects_as_r2v2_with_the_v2_tokens_only(monkeypatch):
+@pytest.fixture
+def package_logger(monkeypatch):
+    """The bot's "slackbot" logger, restored after the test."""
+    log = logging.getLogger("slackbot")
+    monkeypatch.setattr(log, "handlers", [])
+    monkeypatch.setattr(log, "level", logging.NOTSET)
+    monkeypatch.setattr(log, "propagate", True)
+    return log
+
+
+def test_run_connects_as_r2v2_with_the_v2_tokens_only(monkeypatch, package_logger):
     for name, value in {
         "V2_SLACK_BOT_TOKEN": "xoxb-v2",
         "V2_SLACK_APP_TOKEN": "xapp-v2",
@@ -189,3 +199,20 @@ def test_run_connects_as_r2v2_with_the_v2_tokens_only(monkeypatch):
     client = FakeClient()
     app.handlers["app_mention"](event=MENTION, client=client)
     assert client.calls[-1][1]["text"] == "answered: How many users signed up in 2024?"
+
+
+def test_run_logs_to_the_console_without_taking_over_the_root_logger(monkeypatch, package_logger):
+    monkeypatch.setenv("V2_SLACK_BOT_TOKEN", "xoxb-v2")
+    monkeypatch.setenv("V2_SLACK_APP_TOKEN", "xapp-v2")
+    monkeypatch.setattr(slack_app, "load_dotenv", lambda: None)
+    monkeypatch.setattr(slack_app, "App", FakeApp)
+    monkeypatch.setattr(slack_app, "SocketModeHandler", FakeHandler)
+    root_handlers = list(logging.getLogger().handlers)
+
+    slack_app.run()
+    slack_app.run()
+
+    assert logging.getLogger().handlers == root_handlers
+    assert len(package_logger.handlers) == 1
+    assert package_logger.level == logging.INFO
+    assert package_logger.propagate is False
