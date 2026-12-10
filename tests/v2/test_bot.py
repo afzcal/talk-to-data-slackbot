@@ -24,6 +24,7 @@ def test_answer_runs_the_clean_question_through_the_engine(monkeypatch):
         return EngineResult("number", 7420, "SELECT COUNT(*) FROM users")
 
     monkeypatch.setattr(engine, "run_question", fake_engine)
+    monkeypatch.setattr(router, "route", lambda q, state=None: Decision("answer", q))
     reply = bot.answer("<@U0BOT> How many users signed up in 2024?", thread_id="C1:1", user_id="U42")
     assert asked == ["How many users signed up in 2024?"]
     assert reply == {
@@ -55,7 +56,7 @@ def test_ask_and_refuse_decisions_reply_without_the_engine(monkeypatch):
 
     monkeypatch.setattr(engine, "run_question", fail)
     monkeypatch.setattr(
-        router, "route", lambda q, thread_id=None: Decision("refuse", q, "I can't change data.")
+        router, "route", lambda q, state=None: Decision("refuse", q, text="I can't change data.")
     )
     reply = bot.answer("Change the monthly plan's price to 15 dollars.")
     assert reply == {"text": "I can't change data.", "route": "refuse", "sql": None, "chart_path": None}
