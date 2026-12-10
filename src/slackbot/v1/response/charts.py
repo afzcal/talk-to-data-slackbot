@@ -198,7 +198,13 @@ def _caveat(dates: pd.Series) -> str | None:
     return None
 
 
+def _plottable(df: pd.DataFrame, y: str) -> None:
+    if df[y].isna().all():
+        raise ChartError("every value is missing")
+
+
 def _draw_time(ax, df, x, y, hue, unit) -> str:
+    _plottable(df, y)
     order, palette = _palette(df, hue)
     sns.lineplot(
         data=df, x=x, y=y, hue=hue, hue_order=order, palette=palette, color=None if hue else SERIES[0],
@@ -219,6 +225,7 @@ def _draw_time(ax, df, x, y, hue, unit) -> str:
 
 
 def _draw_bars(ax, df, x, y, hue, unit) -> None:
+    _plottable(df, y)
     order, palette = _palette(df, hue)
     categories = df.groupby(x, sort=False)[y].sum().sort_values(ascending=False).index.astype(str).tolist()
     sns.barplot(

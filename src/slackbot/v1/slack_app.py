@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 WORKING_TEXT = "Working on it..."
 WORKING_DELAY = 1.0
 UPLOAD_FAILED_NOTE = "(I made a chart but couldn't upload it to Slack.)"
+APOLOGY_TEXT = "Sorry, something went wrong while I was answering. Please try again."
 
 
 class AnsweredThreads:
@@ -116,8 +117,17 @@ def post_reply(client, message: SlackMessage, reply: dict) -> None:
     client.chat_postMessage(channel=message.channel, thread_ts=message.thread_ts, text=text)
 
 
+def _apologize(client, message: SlackMessage) -> None:
+    try:
+        client.chat_postMessage(channel=message.channel, thread_ts=message.thread_ts, text=APOLOGY_TEXT)
+    except SlackApiError as exc:
+        logger.warning("Couldn't post the apology either: %s", exc.response.get("error"))
+
+
 def handle_event(event: dict, client) -> None:
     """Answer one Slack event in its thread; ignore bots, edits, and empty messages.
+
+    If answering or posting the answer fails, an apology goes in the thread instead.
 
     Parameters
     ----------
@@ -133,6 +143,10 @@ def handle_event(event: dict, client) -> None:
     try:
         reply = bot.answer(message.question, thread_id=message.thread_id, user_id=message.user_id)
         post_reply(client, message, reply)
+    except Exception as exc:  # noqa: BLE001 - the person always gets a reply, never just a vanished note
+        error = exc.response.get("error") if isinstance(exc, SlackApiError) else type(exc).__name__
+        logger.warning("Replying failed with %s; posting an apology instead", error)
+        _apologize(client, message)
     finally:
         note.finish()
     _answered.add(message.thread_id)

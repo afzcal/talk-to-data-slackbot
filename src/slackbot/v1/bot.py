@@ -19,7 +19,7 @@ from slackbot.v1.orchestration import router
 from slackbot.v1.orchestration.cache import AnswerCache, Cached, normalize
 from slackbot.v1.orchestration.memory import ThreadMemory, Turn
 from slackbot.v1.response.checks import ERROR_TEXT, leaks_secret
-from slackbot.v1.response.formatter import format_reply
+from slackbot.v1.response.formatter import Formatted, format_reply
 from slackbot.v1.response.logger import log_question
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,17 @@ def _reply(text: str, route: str, sql: str | None = None, chart_path: str | None
     return BotReply(text=text, route=route, sql=sql, chart_path=chart_path)
 
 
-def _reshape(shape: str, previous: Turn | None) -> tuple[BotReply, Turn | None]:
+def _format(record: dict, *args, **kwargs) -> Formatted:
+    """``format_reply``, or an error reply if it fails, so the person always gets an answer."""
+    try:
+        return format_reply(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - e.g. a chart of all-NaN rows; say it failed, don't go silent
+        logger.warning("Formatting the reply failed with %s", type(exc).__name__)
+        record["error"] = type(exc).__name__
+        return Formatted(_reply(ERROR_TEXT, "error"), None)
+
+
+def _reshape(shape: str, previous: Turn | None, record: dict) -> tuple[BotReply, Turn | None]:
     """Show the thread's last answer another way, without running the question again."""
     if previous is None or previous.result is None:
         return _reply(NOTHING_TO_RESHAPE, "ask"), None
@@ -59,8 +69,10 @@ def _reshape(shape: str, previous: Turn | None) -> tuple[BotReply, Turn | None]:
         if not previous.sql:
             return _reply("The last answer didn't run any SQL.", "answer"), None
         return _reply(f"Here's the SQL behind the last answer:\n```\n{previous.sql}\n```", "answer", previous.sql), None
-    formatted = format_reply(previous.result, previous.decision, wording=previous.wording, shape=shape)
+    formatted = _format(record, previous.result, previous.decision, wording=previous.wording, shape=shape)
     reply = formatted.reply
+    if reply["route"] != "answer":
+        return reply, None
     turn = Turn(previous.question, reply["text"], reply["route"], reply["sql"], previous.result, previous.decision,
                 previous.wording)
     return reply, turn
@@ -109,7 +121,7 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
     record["standalone"], record["tables"] = decision.question, decision.tables
 
     if decision.action == "reshape":
-        reply, turn = _reshape(decision.output, previous)
+        reply, turn = _reshape(decision.output, previous, record)
         return _finish(reply, turn, thread_id, started, timings, record)
     if decision.action != "answer":
         turn = Turn(question, decision.text, decision.action) if decision.remember else None
@@ -129,7 +141,7 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
             result = EngineResult(kind="error", value=None, sql=None, error=type(exc).__name__)
     record["error"] = result.error
     with _stage(timings, "response"):
-        formatted = format_reply(result, decision)
+        formatted = _format(record, result, decision)
     reply = formatted.reply
     if reply["route"] == "answer" and not leaks_secret(reply["text"], reply["sql"]):
         entry = Cached(reply, result, decision, formatted.wording)

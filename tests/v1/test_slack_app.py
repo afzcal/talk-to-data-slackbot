@@ -245,3 +245,41 @@ def test_each_reply_logs_its_time(answers, caplog):
     with caplog.at_level(logging.INFO, logger=slack_app.logger.name):
         handle_event(MENTION, FakeSlackClient())
     assert any("Replied in" in r.getMessage() for r in caplog.records)
+
+
+class FailingPostClient(FakeSlackClient):
+    """Fails to post the first message (the answer), like Slack's msg_too_long; or every message."""
+
+    def __init__(self, failures: int = 1):
+        super().__init__()
+        self.failures = failures
+
+    def chat_postMessage(self, **kwargs):
+        if self.failures:
+            self.failures -= 1
+            raise SlackApiError("post failed", {"ok": False, "error": "msg_too_long"})
+        return super().chat_postMessage(**kwargs)
+
+
+def test_a_crash_while_answering_still_posts_an_apology_in_the_thread(monkeypatch):
+    def crash(question, thread_id=None, user_id=None):
+        raise ValueError("Axis limits cannot be NaN or Inf")
+
+    monkeypatch.setattr(bot, "answer", crash)
+    client = FakeSlackClient()
+    handle_event(MENTION, client)
+    assert client.posts == [{"channel": "C1", "thread_ts": "10.1", "text": slack_app.APOLOGY_TEXT}]
+
+
+def test_a_failed_post_of_the_answer_is_followed_by_an_apology(answers):
+    client = FailingPostClient()
+    handle_event(MENTION, client)
+    assert client.posts == [{"channel": "C1", "thread_ts": "10.1", "text": slack_app.APOLOGY_TEXT}]
+
+
+def test_when_slack_refuses_every_post_the_handler_still_returns(answers, caplog):
+    client = FailingPostClient(failures=2)
+    with caplog.at_level(logging.WARNING, logger=slack_app.logger.name):
+        handle_event(MENTION, client)
+    assert client.posts == []
+    assert "msg_too_long" in caplog.text

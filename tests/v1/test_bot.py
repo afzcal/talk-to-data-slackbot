@@ -314,3 +314,26 @@ def test_short_settings_with_key_in_the_name_are_not_treated_as_secrets(monkeypa
     routes(Decision("answer", "How many users signed up in 2024?", tables=["users"], output="number", unit="count"))
     monkeypatch.setattr(engine, "run", lambda *a, **k: EngineResult("number", 3, "SELECT false"))
     assert bot.answer("How many users signed up in 2024?")["route"] == "answer"
+
+
+def broken_format(*args, **kwargs):
+    raise ValueError("Axis limits cannot be NaN or Inf")
+
+
+def test_a_failure_while_formatting_still_gets_an_error_reply(monkeypatch, routes, question_log_in_tmp):
+    routes(BY_METHOD)
+    counting_engine(monkeypatch, EngineResult("dataframe", METHODS, "SELECT method, SUM(amount_usd)"))
+    monkeypatch.setattr(bot, "format_reply", broken_format)
+    reply = bot.answer("How much revenue came from each payment method in 2024?", thread_id="C1:1.0")
+    assert reply == {"text": ERROR_TEXT, "route": "error", "sql": None, "chart_path": None}
+    assert json.loads(question_log_in_tmp.read_text().splitlines()[-1])["error"] == "ValueError"
+
+
+def test_a_failure_while_reshaping_still_gets_an_error_reply(monkeypatch, routes):
+    counting_engine(monkeypatch, EngineResult("dataframe", METHODS, "SELECT method, SUM(amount_usd)"))
+    routes(BY_METHOD)
+    bot.answer("How much revenue came from each payment method in 2024?", thread_id="C1:1.0")
+    monkeypatch.setattr(router, "route", ROUTE)
+    monkeypatch.setattr(bot, "format_reply", broken_format)
+    reply = bot.answer("show it as a chart", thread_id="C1:1.0")
+    assert (reply["text"], reply["route"]) == (ERROR_TEXT, "error")

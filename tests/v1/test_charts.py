@@ -82,6 +82,8 @@ def test_wide_tables_are_melted_into_series():
         pd.DataFrame({"country": ["US", "EU"]}),
         pd.DataFrame({"month": pd.date_range("2025-01-01", periods=9, freq="MS"), "series": list("abcdefghi"), "v": range(9)}),
         pd.DataFrame({"month": [], "revenue": []}),
+        pd.DataFrame({"month": pd.date_range("2025-01-01", periods=3, freq="MS"), "revenue": [float("nan")] * 3}),
+        pd.DataFrame({"country": ["US", "EU"], "revenue": [float("nan")] * 2}),
     ],
 )
 def test_data_that_doesnt_make_a_chart_raises(df):
