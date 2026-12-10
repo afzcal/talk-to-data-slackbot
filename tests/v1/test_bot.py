@@ -10,22 +10,31 @@ from slackbot.v1.orchestration import router
 from slackbot.v1.orchestration.router import Decision
 from slackbot.v1.response.formatter import ERROR_TEXT
 
+# Records every DNS lookup and connection attempt, since a library may swallow the error.
 IMPORT_WITHOUT_NETWORK = """
 import socket
-def refuse(*args, **kwargs):
-    raise AssertionError("connected on import")
-socket.socket.connect = refuse
-socket.create_connection = refuse
+attempts = []
+def record(name):
+    def refuse(*args, **kwargs):
+        attempts.append(name)
+        raise OSError("network is off in this test")
+    return refuse
+socket.getaddrinfo = record("getaddrinfo")
+socket.create_connection = record("create_connection")
+socket.socket.connect = record("connect")
 import slackbot.v1.bot
-print("ok")
+import slackbot.v1.slack_app
+print(attempts)
 """
 
 
 def test_import_needs_no_tokens_and_connects_to_nothing():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SLACK_", "V2_SLACK_", "DB_", "OPENAI_"))}
+    env.pop("SCARF_NO_ANALYTICS", None)
+    env.pop("DO_NOT_TRACK", None)
     out = subprocess.run([sys.executable, "-c", IMPORT_WITHOUT_NETWORK], check=False, env=env, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "ok"
+    assert out.stdout.strip() == "[]"
 
 
 def test_answer_runs_all_four_subsystems(monkeypatch):
