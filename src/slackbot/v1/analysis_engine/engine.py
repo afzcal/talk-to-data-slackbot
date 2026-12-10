@@ -1,7 +1,9 @@
 """PandasAI Agent: turn a question into SQL, run it on Postgres, and return the result.
 
-Nothing connects on import. The first ``run()`` loads ``.env``, sets the LLM, and builds
-the five tables from the semantic layer; later calls reuse them.
+Nothing connects on import. ``warm_up()`` (called by the Slack app at startup), or else
+the first ``run()``, loads ``.env``, applies the shared Postgres patch, sets the LLM,
+builds the five tables from the semantic layer, and opens the database connection.
+Later calls reuse all of it.
 """
 
 import logging
@@ -23,7 +25,10 @@ from pandasai.core.response import (
     StringResponse,
 )
 
+from slackbot import pandasai_postgres
+from slackbot.v1.analysis_engine.database import Database
 from slackbot.v1.analysis_engine.semantic_layer import (
+    REPO_ROOT,
     TABLES,
     connection_from_env,
     load_table,
@@ -32,14 +37,18 @@ from slackbot.v1.analysis_engine.semantic_layer import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gpt-4.1-mini"
-STATEMENT_TIMEOUT = "-c statement_timeout=15000"
+PANDASAI_LOGGER = "pandasai.helpers.logger"
+PANDASAI_LOG_PATH = REPO_ROOT / "pandasai.log"
 
-# SQL that survives PandasAI's rewrite before it runs (see AGENTS.md).
+# AGENTS.md's SQL rules, plus raw values: Response does the rounding and percentages.
 SQL_NOTES = """Notes for the Postgres SQL:
+- Return raw values: counts, sums, averages, and ratios. No ROUND and no multiplying by 100, in SQL or in Python; the bot rounds and formats the numbers.
+- Return a share or rate as a ratio between 0 and 1, and a single value as type number.
+- Cast to NUMERIC before dividing, e.g. CAST(x AS NUMERIC) / COUNT(*).
 - Group by month with DATE_TRUNC('month', column); never TO_CHAR.
-- Cast to NUMERIC before dividing, e.g. ROUND(CAST(x AS NUMERIC) / COUNT(*), 4).
 - Write no SQL comments.
 - Bound a period with >= its first day and < the first day of the next period."""
+ROWS_NOTE = "Return the rows as a DataFrame; don't draw a chart."
 
 Kind = Literal["number", "string", "dataframe", "chart", "error"]
 
@@ -59,6 +68,8 @@ class EngineResult:
         Absolute path to the chart PNG.
     error : str | None
         A short error label (never a connection string or traceback).
+    code : str | None
+        The Python code PandasAI ran.
     """
 
     kind: Kind
@@ -66,10 +77,11 @@ class EngineResult:
     sql: str | None
     chart_path: str | None = None
     error: str | None = None
+    code: str | None = None
 
 
 class _RecordingAgent(Agent):
-    """A PandasAI Agent that keeps every SQL query its generated code runs."""
+    """A PandasAI Agent that keeps the SQL its code runs and retries at most once."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -79,40 +91,93 @@ class _RecordingAgent(Agent):
         self.sql_queries.append(query)
         return super()._execute_sql_query(query)
 
+    def _run(self, code: str):
+        self.sql_queries = []
+        return self._response_parser.parse(self.execute_code(code), code)
+
+    def ask(self, query: str, output_type: str | None = None):
+        """Like ``Agent.chat``, with exactly one more attempt after an error.
+
+        The failed code and its error go back to the LLM, as in PandasAI's own retries,
+        which can otherwise make several more LLM calls.
+        """
+        self.start_new_conversation()
+        self._state.output_type = output_type
+        self._state.assign_prompt_id()
+        try:
+            return self._run(self.generate_code(query))
+        except Exception as exc:  # noqa: BLE001 - any error gets the one retry
+            logger.info("PandasAI attempt failed with %s; retrying once", type(exc).__name__)
+            code = self._regenerate_code_after_error(self._state.last_code_generated, exc)
+        return self._run(code)
+
 
 _lock = threading.Lock()
 _configured = False
 _frames: dict = {}
+_db: Database | None = None
+
+
+def _make_llm():
+    from pandasai_litellm.litellm import LiteLLM
+
+    return LiteLLM(model=os.environ.get("LLM_MODEL", DEFAULT_MODEL), temperature=0)
+
+
+def _route_pandasai_log() -> None:
+    """Send PandasAI's log (full prompts and code) to pandasai.log only, not the console."""
+    log = logging.getLogger(PANDASAI_LOGGER)
+    log.propagate = False
+    log.setLevel(logging.INFO)
+    if not log.handlers:
+        handler = logging.FileHandler(PANDASAI_LOG_PATH)
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
+        log.addHandler(handler)
 
 
 def _configure() -> None:
     global _configured
     if _configured:
         return
-    from pandasai_litellm.litellm import LiteLLM
-
     load_dotenv()
-    os.environ.setdefault("PGOPTIONS", STATEMENT_TIMEOUT)
+    pandasai_postgres.apply()
     matplotlib.use("Agg")
-    pai.config.set({"llm": LiteLLM(model=os.environ.get("LLM_MODEL", DEFAULT_MODEL), temperature=0)})
+    _route_pandasai_log()
+    # One set() call: set() replaces the whole config, so a later one would reset max_retries.
+    pai.config.set({"llm": _make_llm(), "max_retries": 1, "save_logs": False})
     _configured = True
 
 
 def _frames_for(tables: list[str]) -> list:
+    global _db
     if not _frames:
         connection = connection_from_env()
+        _db = Database(connection)
         for table in TABLES:
-            _frames[table] = load_table(table, connection)
+            _frames[table] = load_table(table, connection, read_sql=_db.load)
     return [_frames[table] for table in tables]
 
 
-def build_prompt(question: str, context: str | None = None) -> str:
+def warm_up() -> None:
+    """Do the slow one-time work now: config, patch, datasets, connection, samples, and counts."""
+    with _lock:
+        _configure()
+        frames = _frames_for(list(TABLES))
+        _db.connect()
+        for df in frames:
+            df.head()
+            df.rows_count  # noqa: B018 - loads and caches the count
+
+
+def build_prompt(question: str, context: str | None = None, output_type: str | None = None) -> str:
     """Put the SQL notes and any thread context in front of the question.
 
     Parameters
     ----------
     question : str
     context : str | None
+    output_type : str | None
+        ``"dataframe"`` adds a request for rows, not a chart.
 
     Returns
     -------
@@ -121,6 +186,8 @@ def build_prompt(question: str, context: str | None = None) -> str:
     parts = [SQL_NOTES]
     if context:
         parts.append(context)
+    if output_type == "dataframe":
+        parts.append(ROWS_NOTE)
     parts.append(f"Question: {question}")
     return "\n\n".join(parts)
 
@@ -140,24 +207,27 @@ def to_result(response: Any, sql_queries: list[str]) -> EngineResult:
     EngineResult
     """
     sql = "\n\n".join(sql_queries) or None
+    code = getattr(response, "last_code_executed", None)
     if isinstance(response, ErrorResponse):
-        return EngineResult(kind="error", value=None, sql=sql, error="ErrorResponse")
+        return EngineResult(kind="error", value=None, sql=sql, error="ErrorResponse", code=code)
     if isinstance(response, ChartResponse):
         path = os.path.abspath(response.value)
-        return EngineResult(kind="chart", value=path, sql=sql, chart_path=path)
+        return EngineResult(kind="chart", value=path, sql=sql, chart_path=path, code=code)
     if isinstance(response, DataFrameResponse):
         value = response.value
         if isinstance(value, pd.Series):
             value = value.to_frame()
-        return EngineResult(kind="dataframe", value=value, sql=sql)
+        return EngineResult(kind="dataframe", value=value, sql=sql, code=code)
     if isinstance(response, NumberResponse):
-        return EngineResult(kind="number", value=response.value, sql=sql)
+        return EngineResult(kind="number", value=response.value, sql=sql, code=code)
     if isinstance(response, StringResponse):
-        return EngineResult(kind="string", value=response.value, sql=sql)
-    return EngineResult(kind="error", value=None, sql=sql, error=type(response).__name__)
+        return EngineResult(kind="string", value=response.value, sql=sql, code=code)
+    return EngineResult(kind="error", value=None, sql=sql, error=type(response).__name__, code=code)
 
 
-def run(question: str, tables: list[str], context: str | None = None) -> EngineResult:
+def run(
+    question: str, tables: list[str], context: str | None = None, output_type: str | None = None
+) -> EngineResult:
     """Answer one question with PandasAI over the given tables.
 
     Calls run one at a time: PandasAI's config and matplotlib are global.
@@ -169,6 +239,8 @@ def run(question: str, tables: list[str], context: str | None = None) -> EngineR
         Names from ``TABLES``.
     context : str | None
         What the thread has already settled.
+    output_type : str | None
+        ``"dataframe"`` to ask for rows (tables and charts); None lets PandasAI choose.
 
     Returns
     -------
@@ -178,7 +250,7 @@ def run(question: str, tables: list[str], context: str | None = None) -> EngineR
         _configure()
         agent = _RecordingAgent(_frames_for(tables))
         try:
-            response = agent.chat(build_prompt(question, context))
+            response = agent.ask(build_prompt(question, context, output_type), output_type)
         except Exception as exc:  # noqa: BLE001 - any PandasAI, LLM, or DB failure becomes an error reply
             logger.warning("PandasAI failed with %s", type(exc).__name__)
             sql = "\n\n".join(agent.sql_queries) or None

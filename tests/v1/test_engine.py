@@ -1,3 +1,4 @@
+import logging
 import os
 
 import pandas as pd
@@ -13,16 +14,21 @@ from pandasai.core.response import (
 )
 from pandasai.llm.base import LLM
 
+from slackbot import pandasai_postgres
 from slackbot.v1.analysis_engine import engine
 from slackbot.v1.analysis_engine.engine import EngineResult, build_prompt, to_result
+from slackbot.v1.analysis_engine.semantic_layer import TABLES
+
+COUNT_USERS = 'df = execute_sql_query("SELECT COUNT(*) AS n FROM users")\nresult = {"type": "number", "value": int(df["n"].iloc[0])}'
+BAD_COLUMN = 'df = execute_sql_query("SELECT missing_column FROM users")\nresult = {"type": "number", "value": 1}'
 
 
 class FakeLLM(LLM):
-    """Returns canned PandasAI code instead of calling OpenAI."""
+    """Returns canned PandasAI code, one per call, instead of calling OpenAI."""
 
-    def __init__(self, code: str):
+    def __init__(self, *codes: str):
         super().__init__()
-        self.code = code
+        self.codes = list(codes)
         self.prompts: list[str] = []
 
     @property
@@ -31,7 +37,7 @@ class FakeLLM(LLM):
 
     def call(self, instruction, context=None) -> str:
         self.prompts.append(instruction.to_string())
-        return f"```python\n{self.code}\n```"
+        return f"```python\n{self.codes[min(len(self.prompts), len(self.codes)) - 1]}\n```"
 
 
 @pytest.fixture
@@ -41,9 +47,9 @@ def local_users(monkeypatch):
     monkeypatch.setattr(engine, "_configured", True)
     monkeypatch.setattr(engine, "_frames_for", lambda tables: [users])
 
-    def use_llm(code: str) -> FakeLLM:
-        llm = FakeLLM(code)
-        monkeypatch.setattr(ConfigManager, "_config", Config(llm=llm, save_logs=False))
+    def use_llm(*codes: str) -> FakeLLM:
+        llm = FakeLLM(*codes)
+        monkeypatch.setattr(ConfigManager, "_config", Config(llm=llm, save_logs=False, max_retries=1))
         return llm
 
     return use_llm
@@ -51,7 +57,7 @@ def local_users(monkeypatch):
 
 def test_to_result_number():
     result = to_result(NumberResponse(8123, "code"), ["SELECT COUNT(*) FROM users"])
-    assert result == EngineResult(kind="number", value=8123, sql="SELECT COUNT(*) FROM users")
+    assert result == EngineResult(kind="number", value=8123, sql="SELECT COUNT(*) FROM users", code="code")
 
 
 def test_to_result_string_and_joined_sql():
@@ -81,31 +87,122 @@ def test_to_result_error_response():
     assert result.value is None
 
 
-def test_build_prompt_adds_sql_notes_and_context():
+def test_build_prompt_has_sql_rules_context_and_question():
     prompt = build_prompt("And in May?", context="Earlier: churn in April 2026")
     assert prompt.endswith("Question: And in May?")
     assert "Earlier: churn in April 2026" in prompt
     assert "DATE_TRUNC" in prompt
+    assert "No ROUND" in prompt
+    assert "ratio between 0 and 1" in prompt
+
+
+def test_build_prompt_for_a_dataframe_asks_for_rows_not_a_chart():
+    assert "don't draw a chart" in build_prompt("Monthly revenue in 2025", output_type="dataframe")
+    assert "don't draw a chart" not in build_prompt("Revenue in 2025")
 
 
 def test_run_records_sql_and_returns_number(local_users):
-    llm = local_users(
-        'df = execute_sql_query("SELECT COUNT(*) AS n FROM users")\n'
-        'result = {"type": "number", "value": int(df["n"].iloc[0])}'
-    )
+    llm = local_users(COUNT_USERS)
     result = engine.run("How many users are there?", ["users"])
-    assert result == EngineResult(kind="number", value=3, sql="SELECT COUNT(*) AS n FROM users")
+    assert result.kind == "number"
+    assert result.value == 3
+    assert result.sql == "SELECT COUNT(*) AS n FROM users"
     assert "How many users are there?" in llm.prompts[0]
     assert 'table_name="users"' in llm.prompts[0]
 
 
+def test_one_retry_passes_the_error_back(local_users):
+    llm = local_users(BAD_COLUMN, COUNT_USERS)
+    result = engine.run("How many users are there?", ["users"])
+    assert result.kind == "number"
+    assert result.value == 3
+    assert result.sql == "SELECT COUNT(*) AS n FROM users"
+    assert len(llm.prompts) == 2
+    assert "resulted in the following error" in llm.prompts[1]
+    assert "missing_column" in llm.prompts[1]
+
+
+def test_a_second_failure_ends_with_an_error_after_two_llm_calls(local_users):
+    llm = local_users(BAD_COLUMN, BAD_COLUMN, BAD_COLUMN, BAD_COLUMN)
+    result = engine.run("How many users are there?", ["users"])
+    assert result.kind == "error"
+    assert len(llm.prompts) == 2
+
+
+def test_dataframe_output_type_reaches_the_prompt(local_users):
+    llm = local_users('df = execute_sql_query("SELECT country, COUNT(*) AS n FROM users GROUP BY country")\nresult = {"type": "dataframe", "value": df}')
+    result = engine.run("Users by country", ["users"], output_type="dataframe")
+    assert result.kind == "dataframe"
+    assert 'type (must be "dataframe")' in llm.prompts[0]
+
+
 def test_run_turns_exceptions_into_error_result(local_users, monkeypatch):
-    local_users("result = 1")
+    local_users(COUNT_USERS)
 
     def boom(self, query, output_type=None):
         raise RuntimeError("connection refused")
 
-    monkeypatch.setattr(engine._RecordingAgent, "chat", boom)
+    monkeypatch.setattr(engine._RecordingAgent, "ask", boom)
     result = engine.run("How many users are there?", ["users"])
     assert result.kind == "error"
     assert result.error == "RuntimeError"
+
+
+def test_configure_sets_llm_and_one_retry_in_one_call_and_applies_the_patch(monkeypatch):
+    fake = FakeLLM(COUNT_USERS)
+    applied, routed = [], []
+    monkeypatch.setattr(engine, "_configured", False)
+    monkeypatch.setattr(engine, "load_dotenv", lambda: None)
+    monkeypatch.setattr(engine, "_make_llm", lambda: fake)
+    monkeypatch.setattr(engine, "_route_pandasai_log", lambda: routed.append(True))
+    monkeypatch.setattr(pandasai_postgres, "apply", lambda: applied.append(True))
+    monkeypatch.setattr(ConfigManager, "_config", Config())
+    engine._configure()
+    config = pai.config.get()
+    assert config.llm is fake
+    assert config.max_retries == 1
+    assert config.save_logs is False
+    assert applied == [True]
+    assert routed == [True]
+
+
+def test_pandasai_log_goes_to_its_file_not_the_console(tmp_path, monkeypatch):
+    log = logging.getLogger(engine.PANDASAI_LOGGER)
+    monkeypatch.setattr(log, "handlers", [])
+    monkeypatch.setattr(log, "propagate", True)
+    monkeypatch.setattr(engine, "PANDASAI_LOG_PATH", tmp_path / "pandasai.log")
+    engine._route_pandasai_log()
+    engine._route_pandasai_log()
+    assert log.propagate is False
+    assert len(log.handlers) == 1
+    log.info("Question: test")
+    log.handlers[0].flush()
+    assert "Question: test" in (tmp_path / "pandasai.log").read_text()
+    log.handlers[0].close()
+
+
+def test_warm_up_connects_and_loads_samples_and_counts(monkeypatch):
+    calls = []
+
+    class FakeFrame:
+        def __init__(self, name):
+            self.name = name
+
+        def head(self):
+            calls.append(("head", self.name))
+
+        @property
+        def rows_count(self):
+            calls.append(("count", self.name))
+            return 1
+
+    class FakeDb:
+        def connect(self):
+            calls.append(("connect",))
+
+    monkeypatch.setattr(engine, "_configure", lambda: calls.append(("configure",)))
+    monkeypatch.setattr(engine, "_frames_for", lambda tables: [FakeFrame(t) for t in tables])
+    monkeypatch.setattr(engine, "_db", FakeDb())
+    engine.warm_up()
+    assert calls[:2] == [("configure",), ("connect",)]
+    assert {c for c in calls[2:]} == {(kind, t) for t in TABLES for kind in ("head", "count")}
