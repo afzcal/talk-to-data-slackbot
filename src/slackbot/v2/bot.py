@@ -20,7 +20,7 @@ from slackbot.v2.intake.parser import clean_question
 from slackbot.v2.orchestration import router, thread_state
 from slackbot.v2.orchestration.router import Decision
 from slackbot.v2.orchestration.thread_state import LastAnswer
-from slackbot.v2.response import checks, formatter, sentence
+from slackbot.v2.response import checks, formatter, leaks, sentence
 from slackbot.v2.response import logger as question_log
 
 logger = logging.getLogger(__name__)
@@ -55,7 +55,14 @@ class _Stages:
             self.seconds[name] = self.seconds.get(name, 0.0) + time.monotonic() - started
 
     def finish(self, reply: BotReply, detail: str, record: dict) -> BotReply:
-        """Log the question to the console and the question log, and return its reply."""
+        """Log the question to the console and the question log, and return its reply.
+
+        Every reply leaves through here, so this is also the last place a
+        secret is looked for: a reply that carries one is held back.
+        """
+        leaked = leaks.found(reply["text"], reply["sql"])
+        if leaked:
+            reply, detail = _hold_back(leaked, record), "secret"
         total = time.monotonic() - self.started
         stages = " ".join(f"{name}={seconds:.2f}s" for name, seconds in self.seconds.items())
         logger.info("route=%s (%s) %s total=%.2fs", reply["route"], detail, stages, total)
@@ -109,6 +116,15 @@ def pretty_sql(sql: str) -> str:
 
 def _plain(text: str, route: str) -> BotReply:
     return BotReply(text=text, route=route, sql=None, chart_path=None)
+
+
+def _hold_back(leaked: list[str], record: dict) -> BotReply:
+    """Replace a reply that carried a secret: log which one by name, forget the answer, and say nothing is shown."""
+    logger.error("Held back a reply that carried the value of %s", ", ".join(leaked))
+    record["held_back"] = leaked
+    for store in (thread_state.STORE, thread_state.ANSWERS):
+        store.pop(record.get("thread_id"))
+    return formatter.secret_reply()
 
 
 def _show_sql(thread_id: str | None) -> BotReply:
@@ -240,6 +256,11 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
         else:
             try:
                 shown = formatter.present(result, decision)
+                # Every cell, not only the rows a table shows: a chart draws them all, and the sentence writer sees them.
+                cells = [cell for row in shown.rows for cell in row]
+                leaked = leaks.found(result.sql, shown.text, *(column.header for column in shown.columns), *cells)
+                if leaked:
+                    return stages.finish(_hold_back(leaked, record), "secret", record)
                 opening = sentence.write(decision.question, decision, shown)
                 record["tokens"]["sentence"] = opening.tokens
                 record["sentence_by"] = opening.written_by

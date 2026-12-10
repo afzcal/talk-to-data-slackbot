@@ -32,6 +32,17 @@ def load() -> None:
     load_dotenv()
 
 
+@functools.cache
+def dotenv_file_values() -> dict:
+    """Read what ``.env`` itself holds, once, by name.
+
+    The bot searches its replies for the secrets among these too: a
+    variable already set in the shell wins over ``.env``, so the file can
+    hold a value the environment doesn't.
+    """
+    return {name: value for name, value in dotenv_values(find_dotenv()).items() if value}
+
+
 def llm_model() -> str:
     """Return the model the router and PandasAI use."""
     return os.environ.get("LLM_MODEL") or DEFAULT_MODEL
