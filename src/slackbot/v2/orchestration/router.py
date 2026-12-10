@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from slackbot.v2 import env
+from slackbot.v2 import env, llm
 from slackbot.v2.analysis_engine.verified import by_id, load_verified
 from slackbot.v2.orchestration.thread_state import ThreadState
 
@@ -245,20 +245,7 @@ class Decision:
 
 
 def _complete(messages: list[dict]) -> tuple[str, int]:
-    env.load()
-    env.library_defaults()
-    import litellm
-
-    response = litellm.completion(
-        model=env.llm_model(),
-        messages=messages,
-        response_format={"type": "json_object"},
-        temperature=0,
-        max_tokens=MAX_TOKENS,
-        timeout=TIMEOUT_SECONDS,
-    )
-    tokens = getattr(getattr(response, "usage", None), "total_tokens", 0) or 0
-    return response.choices[0].message.content, tokens
+    return llm.complete(messages, max_tokens=MAX_TOKENS, timeout=TIMEOUT_SECONDS, json_mode=True)
 
 
 def warm_up() -> None:
