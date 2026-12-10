@@ -4,7 +4,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 ## Now
 - Round: 3 of 3 (started 2026-12-10 10:15 ET)
 - Real answer() calls used this round: 0 of 12. The verified-question check ran its SQL directly, which doesn't count.
-- Last commit: `a53e98b` Call the real engine env loader in its test
+- Last commit: `ffadbaa` Add v2 work log for the round 3 hand-off
 - Uncommitted changes: none in the repo. One draft sits outside git: `.scratch/test_engine_round3_draft.py`, a full rewrite of `tests/v2/test_engine.py` for the round 3 engine API (step 1 below). It fails until that API exists, so it isn't in `tests/`. `.scratch/` is in `.git/info/exclude`.
 - In progress: step 1, the engine's round 3 API. Tests were drafted; no engine code was written yet.
 - Next steps, in order:
@@ -87,3 +87,4 @@ Every builder session keeps this file current: update "Now" and the round checkl
 ## Sessions
 - 2026-12-09 to 2026-12-10, Claude Opus 5.5: rounds 1 and 2 (see `BUILD_NOTES.md`).
 - 2026-12-10 10:15 to 10:23 ET, Claude Opus 5.5 (xhigh): started round 3. Added 19 verified questions checked against the database (19 of 19 match) and the engine's env loader that drops Slack variables, and drafted the round 3 engine tests (in `.scratch/`). Paused on the owner's request before writing the engine code; no real `answer()` calls used.
+- 2026-12-10 10:25 ET, Claude Fable 5.2: took over round 3 at step 1 (engine API). The repo matched this log: clean tree, 225 tests passing, ruff clean.
