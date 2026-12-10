@@ -61,7 +61,11 @@ class Metric:
 
 METRICS = {
     "revenue": Metric("revenue", "Revenue is cash collected: the total of all payments charged in the period."),
-    "signups": Metric("signups", "Signups are the users who signed up in the period."),
+    "signups": Metric(
+        "signups",
+        "Signups are the users who signed up in the period.",
+        "Also for which market or device has the most users (a count, not a share).",
+    ),
     "churn_rate": Metric(
         "monthly churn rate for paid plans",
         "Churn rate is the paid subscriptions that ended in the month, divided by the paid subscriptions active at "
@@ -99,7 +103,7 @@ METRICS = {
     "user_share": Metric(
         "share of users",
         "Share of users is the users in the group divided by all users who have signed up.",
-        "For shares of the user base by market or device.",
+        "Only when the question asks for a share or percentage of the user base.",
     ),
     "months_of_data": Metric(
         "months of data", "Months of data counts the calendar months with at least one signup.", "For how far the data goes."
@@ -169,8 +173,8 @@ periods; otherwise "number".
 Unit of the main value: "count", "usd", "percent" (rates and shares), "minutes", or "other".
 
 JSON keys, leaving out any that don't apply: action, question (only when rewritten), metric, label and definition \
-(only for a metric not listed above), period, period_start, period_end, filters (a list of short plain strings, \
-e.g. "paid plans"), unit, shape, verified_id, chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label \
+(only for a metric not listed above), period, period_start, period_end, filters (short plain strings for what \
+the question restricts to, e.g. "paid plans" or "India"; never what it groups by), unit, shape, verified_id, chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label \
 (charts only, with the unit, e.g. "Revenue (USD)"), reply (ask and refuse only), layout (reformat only).""".format(
     metrics="\n".join(
         f"- {name} ({metric.label}): {metric.definition}{' ' + metric.hint if metric.hint else ''}"

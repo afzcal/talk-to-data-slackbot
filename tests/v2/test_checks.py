@@ -53,6 +53,19 @@ def test_a_rate_outside_zero_to_one_fails_and_says_how_to_fix_it(value):
     assert "ratio between 0 and 1" in checks.feedback(outcome)
 
 
+def test_counts_are_not_mistaken_for_rates_when_the_router_guessed_percent():
+    # Real run, 2026-12-10: "Which device type do most users sign up on?" came with unit percent; the verified
+    # query returns counts per device, and the check read 10,466 users as a rate.
+    devices = frame_result({"device_type": ["Web", "Android", "iOS"], "users": [10466, 10363, 10336]}, sql="SELECT 1")
+    no_period = Decision("answer", "q", metric="user_share", unit="percent")
+    assert names(devices, no_period) == []
+    assert names(frame_result({"signups": [6014]}, sql="SELECT 1"), no_period) == []
+    assert names(EngineResult("number", 6014, None), no_period) == []
+    wrong_share = frame_result({"device_type": ["Web", "iOS"], "users": [10466, 10336], "user_share": [3488.67, 3445.33]}, sql="SELECT 1")
+    assert names(wrong_share, no_period) == ["rate_range"]
+    assert names(frame_result({"value": [4.02]}, sql="SELECT 1"), no_period) == ["rate_range"]
+
+
 def test_rates_are_checked_on_every_row_but_only_for_percent_answers():
     by_plan = frame_result({"plan": ["monthly", "annual"], "churned": [300, 22], "churn_rate": [0.0429, 2.17]})
     assert names(by_plan) == ["rate_range"]

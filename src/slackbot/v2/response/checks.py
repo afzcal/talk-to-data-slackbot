@@ -69,14 +69,24 @@ def _not_empty(result: EngineResult) -> Check:
     return Check("not_empty", not empty, "The query returned nothing. Check the filters and the period's bounds." if empty else "")
 
 
+def _whole(values) -> bool:
+    return all(float(v).is_integer() for v in values)
+
+
 def _rates(result: EngineResult) -> list[float]:
+    """Return the values that should be rates: columns named like one, or a lone column of fractions.
+
+    Whole numbers in a column that isn't named like a rate are counts, even
+    when the router guessed the unit was percent.
+    """
     if result.kind == "number" and _is_number(result.value):
-        return [float(result.value)]
+        return [] if _whole([result.value]) else [float(result.value)]
     if result.kind != "dataframe":
         return []
     numeric = _numeric_columns(result.value)
-    named = [column for column in numeric if RATIO_NAME.search(str(column))]
-    columns = named or numeric[:1] if len(result.value) == 1 else named or numeric[-1:]
+    columns = [column for column in numeric if RATIO_NAME.search(str(column))]
+    if not columns and len(numeric) == 1 and not _whole(result.value[numeric[0]].dropna()):
+        columns = numeric
     return [float(v) for column in columns for v in result.value[column].dropna()]
 
 
