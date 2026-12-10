@@ -10,6 +10,7 @@ Usage (from your project root):
 """
 
 import json
+import os
 import sys
 import textwrap
 from datetime import datetime
@@ -45,6 +46,8 @@ def main() -> None:
     print(
         f"Loaded {len(questions)} questions ({len(ready)} ready, {len(skipped)} incomplete)."
     )
+    # added for this repo's two versions: say which bot answers
+    print(f"Bot: {os.environ.get('BOT_VERSION')}")
     if skipped:
         print(
             f"Skipping {len(skipped)} incomplete. Fill in text, kind and the kind's fields in eval/ground_truth.yaml to include them."
@@ -138,6 +141,7 @@ def save_run(results: list, passed: int, total: int, skipped: int) -> None:
 
     run = {
         "timestamp": now.isoformat(timespec="seconds"),
+        "bot": os.environ.get("BOT_VERSION"),  # added for this repo's two versions
         "passed": passed,
         "total": total,
         "skipped": skipped,
