@@ -1,4 +1,5 @@
 import logging
+import threading
 
 import pytest
 from slack_sdk.errors import SlackApiError
@@ -12,6 +13,8 @@ from slackbot.v1.slack_app import (
     register,
 )
 
+ANSWER = {"text": "6,014 users signed up in 2024.", "route": "answer", "sql": "SELECT 1", "chart_path": None}
+
 
 class FakeSlackClient:
     """Records what the app would send to Slack."""
@@ -19,10 +22,17 @@ class FakeSlackClient:
     def __init__(self, upload_error: str | None = None):
         self.posts: list[dict] = []
         self.uploads: list[dict] = []
+        self.deleted: list[str] = []
         self.upload_error = upload_error
+        self.posted = threading.Event()
 
     def chat_postMessage(self, **kwargs):
         self.posts.append(kwargs)
+        self.posted.set()
+        return {"ts": f"9.{len(self.posts)}"}
+
+    def chat_delete(self, channel, ts):
+        self.deleted.append(ts)
 
     def files_upload_v2(self, **kwargs):
         if self.upload_error:
@@ -44,29 +54,52 @@ class FakeApp:
         return decorator
 
 
+@pytest.fixture(autouse=True)
+def fresh_threads(monkeypatch):
+    monkeypatch.setattr(slack_app, "_answered", slack_app.AnsweredThreads())
+
+
 @pytest.fixture
 def answers(monkeypatch):
     calls = []
 
     def fake_answer(question, thread_id=None, user_id=None):
         calls.append((question, thread_id, user_id))
-        return {"text": "8,123", "route": "answer", "sql": "SELECT 1", "chart_path": None}
+        return ANSWER
 
     monkeypatch.setattr(bot, "answer", fake_answer)
     return calls
 
 
 MENTION = {"type": "app_mention", "text": "<@UBOT> How many users signed up in 2024?", "user": "U1", "channel": "C1", "ts": "10.1"}
+CONTEXT = {"bot_user_id": "UBOT"}
 
 
-def test_mention_gets_working_note_then_answer_in_its_thread(answers):
+def reply_in_thread(text="And in 2025?", thread_ts="10.1", **extra):
+    return {"type": "message", "channel_type": "channel", "text": text, "user": "U1", "channel": "C1",
+            "ts": "11.1", "thread_ts": thread_ts, **extra}
+
+
+def test_a_fast_answer_goes_straight_into_the_thread_with_no_working_note(answers):
     client = FakeSlackClient()
     handle_event(MENTION, client)
     assert answers == [("How many users signed up in 2024?", "C1:10.1", "U1")]
-    assert client.posts == [
-        {"channel": "C1", "thread_ts": "10.1", "text": WORKING_TEXT},
-        {"channel": "C1", "thread_ts": "10.1", "text": "8,123"},
-    ]
+    assert client.posts == [{"channel": "C1", "thread_ts": "10.1", "text": ANSWER["text"]}]
+    assert client.deleted == []
+
+
+def test_a_slow_answer_shows_a_working_note_and_removes_it_after(monkeypatch):
+    monkeypatch.setattr(slack_app, "WORKING_DELAY", 0.01)
+    client = FakeSlackClient()
+
+    def slow_answer(question, thread_id=None, user_id=None):
+        assert client.posted.wait(2), "the working note never appeared"
+        return ANSWER
+
+    monkeypatch.setattr(bot, "answer", slow_answer)
+    handle_event(MENTION, client)
+    assert [p["text"] for p in client.posts] == [WORKING_TEXT, ANSWER["text"]]
+    assert client.deleted == ["9.1"]
 
 
 def test_events_with_bot_id_are_ignored(answers):
@@ -76,41 +109,37 @@ def test_events_with_bot_id_are_ignored(answers):
     assert client.posts == []
 
 
-def test_chart_is_uploaded_to_the_thread(monkeypatch, tmp_path):
+def test_chart_and_its_numbers_go_up_together(monkeypatch, tmp_path):
     chart = tmp_path / "c.png"
     chart.write_bytes(b"png")
-    monkeypatch.setattr(
-        bot, "answer", lambda q, thread_id=None, user_id=None: {"text": "Here's the chart.", "route": "answer", "sql": None, "chart_path": str(chart)}
-    )
+    monkeypatch.setattr(bot, "answer", lambda q, thread_id=None, user_id=None: {**ANSWER, "chart_path": str(chart)})
     client = FakeSlackClient()
     handle_event(MENTION, client)
-    assert client.posts == [{"channel": "C1", "thread_ts": "10.1", "text": WORKING_TEXT}]
+    assert client.posts == []
     assert client.uploads == [
-        {"channel": "C1", "thread_ts": "10.1", "file": str(chart), "filename": "c.png", "initial_comment": "Here's the chart."}
+        {"channel": "C1", "thread_ts": "10.1", "file": str(chart), "filename": "c.png", "initial_comment": ANSWER["text"]}
     ]
 
 
 def test_failed_chart_upload_falls_back_to_text(monkeypatch, tmp_path):
     chart = tmp_path / "c.png"
     chart.write_bytes(b"png")
-    monkeypatch.setattr(
-        bot, "answer", lambda q, thread_id=None, user_id=None: {"text": "Here's the chart.", "route": "answer", "sql": None, "chart_path": str(chart)}
-    )
+    monkeypatch.setattr(bot, "answer", lambda q, thread_id=None, user_id=None: {**ANSWER, "chart_path": str(chart)})
     client = FakeSlackClient(upload_error="missing_scope")
     handle_event(MENTION, client)
-    assert client.posts[-1]["text"].startswith("Here's the chart.")
+    assert client.posts[-1]["text"].startswith(ANSWER["text"])
     assert "couldn't upload" in client.posts[-1]["text"]
 
 
-def test_register_answers_dms_and_channel_mentions_only(answers):
+def test_register_answers_dms_and_channel_mentions(answers):
     app = FakeApp()
     register(app)
     client = FakeSlackClient()
-    app.listeners["message"](event={"text": "hi", "user": "U1", "channel": "C1", "ts": "1.0", "channel_type": "channel"}, client=client)
-    app.listeners["app_mention"](event={**MENTION, "channel": "D1"}, client=client)
+    app.listeners["app_mention"](event={**MENTION, "channel": "D1"}, client=client, context=CONTEXT)
     assert answers == []
-    app.listeners["message"](event={"text": "Revenue in March 2026?", "user": "U1", "channel": "D1", "ts": "2.0", "channel_type": "im"}, client=client)
-    app.listeners["app_mention"](event=MENTION, client=client)
+    app.listeners["message"](event={"text": "Revenue in March 2026?", "user": "U1", "channel": "D1", "ts": "2.0",
+                                    "channel_type": "im"}, client=client, context=CONTEXT)
+    app.listeners["app_mention"](event=MENTION, client=client, context=CONTEXT)
     assert [c[1] for c in answers] == ["D1:2.0", "C1:10.1"]
 
 
@@ -118,9 +147,56 @@ def test_dm_from_the_bot_itself_is_ignored(answers):
     app = FakeApp()
     register(app)
     client = FakeSlackClient()
-    app.listeners["message"](event={"text": "8,123", "bot_id": "B1", "channel": "D1", "ts": "3.0", "channel_type": "im"}, client=client)
+    app.listeners["message"](event={"text": "8,123", "bot_id": "B1", "channel": "D1", "ts": "3.0", "channel_type": "im"},
+                             client=client, context=CONTEXT)
     assert answers == []
     assert client.posts == []
+
+
+def test_a_reply_without_a_mention_in_a_thread_the_bot_answered_is_answered(answers):
+    app = FakeApp()
+    register(app)
+    client = FakeSlackClient()
+    app.listeners["app_mention"](event=MENTION, client=client, context=CONTEXT)
+    app.listeners["message"](event=reply_in_thread(), client=client, context=CONTEXT)
+    assert [c[:2] for c in answers] == [("How many users signed up in 2024?", "C1:10.1"), ("And in 2025?", "C1:10.1")]
+    assert client.posts[-1]["thread_ts"] == "10.1"
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        reply_in_thread(thread_ts="55.5"),
+        reply_in_thread(thread_ts=None),
+        {**reply_in_thread(), "thread_ts": "11.1"},
+        reply_in_thread(text="<@UBOT> And in 2025?"),
+        reply_in_thread(bot_id="B2"),
+    ],
+    ids=["thread-the-bot-never-answered", "top-level-message", "thread-parent", "mentions-the-bot", "from-a-bot"],
+)
+def test_other_channel_messages_are_ignored(answers, event):
+    app = FakeApp()
+    register(app)
+    client = FakeSlackClient()
+    app.listeners["app_mention"](event=MENTION, client=client, context=CONTEXT)
+    app.listeners["message"](event=event, client=client, context=CONTEXT)
+    assert len(answers) == 1
+
+
+def test_a_thread_reply_also_sent_to_the_channel_is_answered(answers):
+    app = FakeApp()
+    register(app)
+    client = FakeSlackClient()
+    app.listeners["app_mention"](event=MENTION, client=client, context=CONTEXT)
+    app.listeners["message"](event=reply_in_thread(subtype="thread_broadcast"), client=client, context=CONTEXT)
+    assert len(answers) == 2
+
+
+def test_answered_threads_are_capped():
+    threads = slack_app.AnsweredThreads(max_threads=2)
+    for key in ("a", "b", "c"):
+        threads.add(key)
+    assert "a" not in threads and "c" in threads
 
 
 def test_hello_logs_connection_count_and_warns_above_one(caplog):

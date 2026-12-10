@@ -42,3 +42,8 @@ def test_parse_event_ignores_bot_messages():
 def test_parse_event_ignores_subtypes_and_empty_text():
     assert parse_event({"subtype": "message_changed", "channel": "D1", "ts": "1.0"}) is None
     assert parse_event({"text": "<@UBOT>", "user": "U1", "channel": "C1", "ts": "1.0"}) is None
+
+
+def test_parse_event_keeps_a_thread_reply_also_sent_to_the_channel():
+    event = {"subtype": "thread_broadcast", "text": "And in May?", "user": "U1", "channel": "C9", "ts": "2.0", "thread_ts": "1.0"}
+    assert parse_event(event).thread_id == "C9:1.0"

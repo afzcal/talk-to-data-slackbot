@@ -1,12 +1,16 @@
 """v1's Slack app, ``analyst-agent-arturo``, in Socket Mode.
 
-Answers @mentions in channels and direct messages, in the message's thread. Reads only
-``SLACK_BOT_TOKEN`` and ``SLACK_APP_TOKEN``, and only inside ``run()``.
+Answers @mentions in channels and direct messages, in the message's thread, and replies
+without a mention in channel threads it has already answered in. "Working on it..."
+appears only when an answer takes more than a second, and goes away when it arrives.
+Reads only ``SLACK_BOT_TOKEN`` and ``SLACK_APP_TOKEN``, and only inside ``run()``.
 """
 
 import logging
 import os
+import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -20,7 +24,69 @@ from slackbot.v1.intake.parser import SlackMessage, parse_event
 logger = logging.getLogger(__name__)
 
 WORKING_TEXT = "Working on it..."
+WORKING_DELAY = 1.0
 UPLOAD_FAILED_NOTE = "(I made a chart but couldn't upload it to Slack.)"
+
+
+class AnsweredThreads:
+    """The channel threads the bot has replied in, so replies there need no mention."""
+
+    def __init__(self, max_threads: int = 5000):
+        self._threads: OrderedDict[str, None] = OrderedDict()
+        self._max = max_threads
+        self._lock = threading.Lock()
+
+    def add(self, thread_id: str) -> None:
+        with self._lock:
+            self._threads.pop(thread_id, None)
+            self._threads[thread_id] = None
+            while len(self._threads) > self._max:
+                self._threads.popitem(last=False)
+
+    def __contains__(self, thread_id: str) -> bool:
+        with self._lock:
+            return thread_id in self._threads
+
+
+_answered = AnsweredThreads()
+
+
+class WorkingNote:
+    """Posts "Working on it..." if the answer isn't ready after ``WORKING_DELAY`` seconds; removes it after."""
+
+    def __init__(self, client, channel: str, thread_ts: str):
+        self._client, self._channel, self._thread_ts = client, channel, thread_ts
+        self._lock = threading.Lock()
+        self._done = False
+        self._ts = None
+        self._timer = threading.Timer(WORKING_DELAY, self._post)
+        self._timer.daemon = True
+
+    def start(self) -> "WorkingNote":
+        self._timer.start()
+        return self
+
+    def _post(self) -> None:
+        with self._lock:
+            if self._done:
+                return
+            try:
+                response = self._client.chat_postMessage(channel=self._channel, thread_ts=self._thread_ts, text=WORKING_TEXT)
+                self._ts = response["ts"]
+            except SlackApiError as exc:
+                logger.warning("Couldn't post the working note: %s", exc.response.get("error"))
+
+    def finish(self) -> None:
+        """Stop the timer, and delete the note if it was posted."""
+        self._timer.cancel()
+        with self._lock:
+            self._done = True
+            ts = self._ts
+        if ts:
+            try:
+                self._client.chat_delete(channel=self._channel, ts=ts)
+            except SlackApiError as exc:
+                logger.warning("Couldn't remove the working note: %s", exc.response.get("error"))
 
 
 def post_reply(client, message: SlackMessage, reply: dict) -> None:
@@ -63,14 +129,31 @@ def handle_event(event: dict, client) -> None:
     if message is None:
         return
     started = time.perf_counter()
-    client.chat_postMessage(channel=message.channel, thread_ts=message.thread_ts, text=WORKING_TEXT)
-    reply = bot.answer(message.question, thread_id=message.thread_id, user_id=message.user_id)
-    post_reply(client, message, reply)
+    note = WorkingNote(client, message.channel, message.thread_ts).start()
+    try:
+        reply = bot.answer(message.question, thread_id=message.thread_id, user_id=message.user_id)
+        post_reply(client, message, reply)
+    finally:
+        note.finish()
+    _answered.add(message.thread_id)
     logger.info("Replied in %.2fs, including Slack's posts.", time.perf_counter() - started)
 
 
+def is_follow_up_in_answered_thread(event: dict, bot_user_id: str | None) -> bool:
+    """A channel reply, without a mention of the bot, in a thread the bot has answered in."""
+    thread_ts = event.get("thread_ts")
+    if event.get("channel_type") not in ("channel", "group") or not thread_ts or thread_ts == event.get("ts"):
+        return False
+    text = event.get("text") or ""
+    mentions_bot = f"<@{bot_user_id}" in text if bot_user_id else "<@" in text
+    return not mentions_bot and f"{event.get('channel')}:{thread_ts}" in _answered
+
+
 def register(app) -> None:
-    """Add the two listeners: @mentions in channels, and direct messages.
+    """Add the two listeners: @mentions in channels, and messages (DMs and thread follow-ups).
+
+    A channel message that mentions the bot also arrives as ``app_mention``, so the
+    message listener skips it rather than answer twice.
 
     Parameters
     ----------
@@ -78,16 +161,16 @@ def register(app) -> None:
     """
 
     @app.event("app_mention")
-    def on_mention(event, client):
+    def on_mention(event, client, context=None):
         if event.get("channel", "").startswith("D"):
             return  # a DM arrives as a message event too; answer it once
         handle_event(event, client)
 
     @app.event("message")
-    def on_message(event, client):
-        if event.get("channel_type") != "im":
-            return
-        handle_event(event, client)
+    def on_message(event, client, context=None):
+        bot_user_id = (context or {}).get("bot_user_id")
+        if event.get("channel_type") == "im" or is_follow_up_in_answered_thread(event, bot_user_id):
+            handle_event(event, client)
 
 
 def on_hello(client, message: dict, raw_message: str) -> None:

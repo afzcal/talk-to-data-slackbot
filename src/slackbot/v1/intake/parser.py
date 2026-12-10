@@ -61,10 +61,10 @@ def parse_event(event: dict) -> SlackMessage | None:
     -------
     SlackMessage | None
         None for events the bot must ignore: anything from a bot (``bot_id``), message
-        subtypes such as edits and deletions, and messages with no text left after the
-        mention is removed.
+        subtypes such as edits and deletions (a thread reply also sent to the channel
+        is kept), and messages with no text left after the mention is removed.
     """
-    if event.get("bot_id") or event.get("subtype"):
+    if event.get("bot_id") or event.get("subtype") not in (None, "thread_broadcast"):
         return None
     question = clean_question(event.get("text") or "")
     if not question:
