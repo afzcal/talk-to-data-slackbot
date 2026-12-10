@@ -30,6 +30,7 @@ from pandasai_litellm import litellm as pandasai_litellm
 from pandasai_litellm.litellm import LiteLLM
 
 from slackbot import pandasai_postgres
+from slackbot.v2.analysis_engine import code_check
 from slackbot.v2.analysis_engine.database import Database
 
 logger = logging.getLogger(__name__)
@@ -137,7 +138,7 @@ def load_datasets(environ: Mapping[str, str], run_sql: Callable[..., pd.DataFram
 
 
 class SqlRecordingAgent(Agent):
-    """A PandasAI Agent that keeps the SQL its generated code ran.
+    """A PandasAI Agent that checks its generated code before running it, and keeps the SQL the code ran.
 
     Attributes
     ----------
@@ -159,8 +160,16 @@ class SqlRecordingAgent(Agent):
         return super()._regenerate_code_after_error(code, error)
 
     def execute_code(self, code: str) -> dict:
-        """Run generated code, starting a fresh SQL record for this run."""
+        """Check generated code and run it, starting a fresh SQL record for this run.
+
+        Raises
+        ------
+        code_check.UnsafeCode
+            The code reaches outside the data; none of it ran. The engine
+            returns it as an error, which uses the bot's one retry.
+        """
         self.sql = []
+        code_check.check(code)
         return super().execute_code(code)
 
     def _execute_sql_query(self, query: str) -> pd.DataFrame:

@@ -149,6 +149,17 @@ def test_an_engine_error_is_retried_once_with_the_reason_fed_back(monkeypatch, c
     assert 'Retrying the engine once: UndefinedColumn: column "nope" does not exist' in caplog.text
 
 
+def test_refused_code_uses_the_one_retry_with_the_rules_fed_back(monkeypatch):
+    refused = "UnsafeCode: The code was not run because it imports os. Only pandas, numpy, and datetime may be imported."
+    assert formatter.failure_kind(refused) == "problem"
+    fakes = Fakes(monkeypatch, results=[EngineResult("error", None, None, error=refused), churn_result(source="AI-written SQL")])
+    reply = bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    assert reply["route"] == "answer" and len(fakes.asked) == 2
+    assert fakes.asked[1].feedback == refused
+    twice = Fakes(monkeypatch, results=[EngineResult("error", None, None, error=refused)])
+    assert bot.answer("What was churn in April 2026?", thread_id="C1:2")["route"] == "error" and len(twice.asked) == 2
+
+
 def test_a_failed_check_is_retried_with_what_to_fix(monkeypatch):
     fakes = Fakes(monkeypatch, results=[churn_result(rate=4.0185), churn_result()])
     reply = bot.answer("What was churn in April 2026?", thread_id="C1:1")
