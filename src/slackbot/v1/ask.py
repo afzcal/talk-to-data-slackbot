@@ -3,14 +3,18 @@
 Usage (from the repo root, so charts land in exports/charts/):
     poetry run python -m slackbot.v1.ask "How many users signed up in 2024?" ["next question" ...]
     poetry run python -m slackbot.v1.ask --thread T1 "What was the monthly churn rate ..." "And in May?"
+    poetry run python -m slackbot.v1.ask --cold "..."   # skip the warm-up, as the eval's first call does
 
-Each question is a real call: it uses OpenAI and the database.
+It warms up first, as the Slack app does at startup, and logs each question's seconds
+per stage (intake, router, engine, response). Each question is a real call: it uses
+OpenAI and the database.
 """
 
 import argparse
+import logging
 import time
 
-from slackbot.v1.bot import answer
+from slackbot.v1.bot import answer, warm_up
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -18,7 +22,14 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("questions", nargs="+")
     parser.add_argument("--thread", default=None, help="thread id shared by all the questions")
+    parser.add_argument("--cold", action="store_true", help="skip the warm-up")
     args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    if not args.cold:
+        start = time.perf_counter()
+        warm_up()
+        print(f"Warm-up: {time.perf_counter() - start:.1f}s", flush=True)
     for question in args.questions:
         start = time.perf_counter()
         reply = answer(question, thread_id=args.thread, user_id="cli")
