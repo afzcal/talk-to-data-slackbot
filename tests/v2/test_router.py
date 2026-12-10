@@ -159,16 +159,36 @@ def test_unknown_units_and_shapes_are_cleaned_and_filters_given_as_text_are_spli
     assert (decision.unit, decision.shape, decision.filters) == ("other", "number", ("paid plans", "EU"))
 
 
-def test_a_route_with_neither_a_metric_nor_a_period_asks_instead_of_answering():
-    # The reviewer's real call, 2026-12-10: the model put its own clarifying question under "question", with no
-    # action, metric, or period, and the engine was asked that question.
-    clarifying = "What do you mean by 'plan' for monthly revenue? Do you want it by free, monthly, and annual plans?"
-    decision = route("Plot monthly revenue by plan for 2025.", complete=lambda messages: (json.dumps({"question": clarifying}), 800))
-    assert decision == Decision("ask", "Plot monthly revenue by plan for 2025.", text=router.ASK_TEXT, tokens=800)
-    bare = route("How is engagement?", complete=FakeLLM({"action": "answer", "question": "What is engagement?", "unit": "count"}))
-    assert (bare.action, bare.text) == ("ask", router.ASK_TEXT)
+@pytest.mark.parametrize(
+    "typed, reply",
+    [
+        # The reviewer's real call, 2026-12-10: the model's own clarifying question under "question", and nothing else.
+        ("Plot monthly revenue by plan for 2025.", {"question": "What do you mean by 'plan' for monthly revenue?"}),
+        # Two real router replies (a probe of the router alone, 2026-12-10), under an action the prompt doesn't name.
+        (
+            "Plot monthly revenue by plan for 2025.",
+            {"action": "question", "question": "What do you mean by 'plan' for monthly revenue? Do you want revenue broken down by free, monthly, and annual plans, or only paid plans, or something else?"},
+        ),
+        (
+            "Which users churn more, monthly or annual?",
+            {"action": "question", "question": "What is the monthly churn rate for monthly paid subscriptions and for annual paid subscriptions in August 2026 (latest complete month)?"},
+        ),
+        ("How is engagement?", {"action": "answer", "question": "What is engagement?", "unit": "count"}),
+    ],
+)  # fmt: skip
+def test_a_route_with_neither_a_metric_nor_a_period_answers_the_message_as_typed(typed, reply):
+    # Neither the model's words (once its clarifying question) nor a generic "say more" for a question that named
+    # its metric and period: the message goes on as typed, as when the router fails.
+    decision = route(typed, complete=lambda messages: (json.dumps(reply), 800))
+    assert decision == Decision("answer", typed, shape=router._shape(typed, None), tokens=800)
+
+
+def test_a_route_with_neither_a_metric_nor_a_period_keeps_the_thread_terms_and_asks_only_with_a_reply():
+    follow_up = route("And by plan?", APRIL, complete=FakeLLM({"action": "question", "question": "By plan?"}))
+    assert (follow_up.action, follow_up.question, follow_up.metric, follow_up.filters) == ("answer", "And by plan?", "churn_rate", ("paid plans",))
     with_reply = route("q", complete=FakeLLM({"action": "answer", "reply": "Which metric do you mean?"}))
     assert (with_reply.action, with_reply.text) == ("ask", "Which metric do you mean?")
+    assert route("q", complete=FakeLLM({"action": "ask"})).text == router.ASK_TEXT
 
 
 def test_a_metric_or_a_period_is_enough_to_answer_and_a_verified_match_brings_both():

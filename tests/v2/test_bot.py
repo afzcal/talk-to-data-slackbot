@@ -282,9 +282,10 @@ def test_a_limit_is_not_retried(monkeypatch):
     assert len(fakes.asked) == 1 and "hit a limit" in reply["text"]
 
 
-def test_a_plot_request_asks_when_the_router_settles_nothing_and_otherwise_gets_its_chart_and_period(monkeypatch):
+def test_a_plot_request_gets_its_chart_and_period_whether_or_not_the_router_settles_anything(monkeypatch):
     # The reviewer's real call, 2026-12-10: the router's reply held only its own clarifying question, the engine
-    # answered that, and someone who typed "Plot" got a 20-row table with no period line.
+    # answered that, and someone who typed "Plot" got a 20-row table with no period line. Now the message goes on
+    # as typed, and the period line comes from the SQL.
     replies = [{"question": "What do you mean by revenue?"}, {"action": "answer", "metric": "revenue", "unit": "usd", "shape": "table"}]
     monkeypatch.setattr(router, "_complete", lambda messages: (json.dumps(replies.pop(0)), 800))
     months = pd.DataFrame({"month": pd.date_range("2025-01-01", periods=12, freq="MS"), "revenue_usd": [50000.0 + 1000 * n for n in range(12)]})
@@ -294,9 +295,10 @@ def test_a_plot_request_asks_when_the_router_settles_nothing_and_otherwise_gets_
     monkeypatch.setattr(sentence, "write", lambda *args: Opening("Monthly revenue rose through 2025."))
     monkeypatch.setattr(charts, "draw_chart", lambda *args: "/abs/revenue.png")
     unsettled = bot.answer("Plot monthly revenue for 2025.", thread_id="C1:1")
-    assert (unsettled["route"], unsettled["text"], asked) == ("ask", router.ASK_TEXT, [])
+    assert (unsettled["route"], unsettled["chart_path"], asked[0].question) == ("answer", "/abs/revenue.png", "Plot monthly revenue for 2025.")
+    assert "_Period: 2025._" in unsettled["text"]
     reply = bot.answer("Plot monthly revenue for 2025.", thread_id="C1:2")
-    assert (reply["route"], reply["chart_path"], len(asked)) == ("answer", "/abs/revenue.png", 1)
+    assert (reply["route"], reply["chart_path"], len(asked)) == ("answer", "/abs/revenue.png", 2)
     assert f"_{METRICS['revenue'].definition} Period: 2025._" in reply["text"]
 
 

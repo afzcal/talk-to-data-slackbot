@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from slackbot.v2 import env, llm
@@ -316,7 +316,7 @@ def _action(data: dict) -> str:
     return action
 
 
-def _decision(data: dict, question: str, tokens: int) -> Decision:
+def _decision(data: dict, question: str, tokens: int, state: ThreadState | None = None) -> Decision:
     action = _action(data)
     if action == "ask":
         return Decision("ask", question, text=_text(data, "reply") or ASK_TEXT, tokens=tokens)
@@ -334,8 +334,13 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
     metric = checked.metric if checked else _text(data, "metric")
     period = checked.period if checked else _text(data, "period")
     if not metric and not period:
-        # Nothing is settled: answering would hand the engine the model's own words, once its clarifying question.
-        return Decision("ask", question, text=_text(data, "reply") or ASK_TEXT, tokens=tokens)
+        # Nothing is settled, and the model's "question" may be its own clarifying question, so the engine never gets
+        # it. A clarifying "reply" is asked. Otherwise the message goes on as typed, as when the router fails: the
+        # model settled nothing for "Plot monthly revenue by plan for 2025." in two real calls, and a generic
+        # "say more" asked for a metric and a period the message had named.
+        if _text(data, "reply"):
+            return Decision("ask", question, text=_text(data, "reply"), tokens=tokens)
+        return replace(_fallback(question, state), tokens=tokens)
     listed = METRICS.get(metric)
     return Decision(
         "answer",
@@ -406,7 +411,7 @@ def route(
     try:
         reply = (complete or _complete)(messages)
         text, tokens = reply if isinstance(reply, tuple) else (reply, 0)
-        return _decision(_parse(text), question, tokens)
+        return _decision(_parse(text), question, tokens, state)
     except Exception as exc:  # noqa: BLE001 - a broken router shouldn't stop the answer
         logger.warning("Router failed (%s); answering the question as asked.", type(exc).__name__)
         return _fallback(question, state)
