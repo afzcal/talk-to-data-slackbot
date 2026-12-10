@@ -143,6 +143,19 @@ def test_a_result_that_fails_its_checks_twice_is_not_shown(monkeypatch):
     assert "4.02%" not in reply["text"]
 
 
+def test_a_result_that_cannot_be_laid_out_gets_a_failure_reply_not_an_exception(monkeypatch, caplog):
+    Fakes(monkeypatch)
+
+    def broken(result, decision, layout=None):
+        raise KeyError("unexpected column")
+
+    monkeypatch.setattr(formatter, "present", broken)
+    reply = bot.answer("What was churn in April 2026?", thread_id="C1:1")
+    assert reply["route"] == "error" and reply["sql"] == CHURN_SQL and "wasn't a limit or an outage" in reply["text"]
+    assert "Couldn't lay out the result: KeyError" in caplog.text
+    assert thread_state.ANSWERS.get("C1:1") is None
+
+
 def test_a_limit_is_not_retried(monkeypatch):
     timeout = EngineResult("error", None, None, error="EngineTimeout: no reply in 45 seconds")
     fakes = Fakes(monkeypatch, results=[timeout])

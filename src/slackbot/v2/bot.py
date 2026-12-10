@@ -238,11 +238,17 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
         if result.kind == "error" or failed:
             reply = formatter.failure_reply(result, failed)
         else:
-            shown = formatter.present(result, decision)
-            opening = sentence.write(decision.question, decision, shown)
-            record["tokens"]["sentence"] = opening.tokens
-            record["sentence_by"] = opening.written_by
-            reply = formatter.compose(opening.text, shown, decision, result)
+            try:
+                shown = formatter.present(result, decision)
+                opening = sentence.write(decision.question, decision, shown)
+                record["tokens"]["sentence"] = opening.tokens
+                record["sentence_by"] = opening.written_by
+                reply = formatter.compose(opening.text, shown, decision, result)
+            except Exception as exc:  # noqa: BLE001 - an odd result must not crash whoever called answer()
+                logger.error("Couldn't lay out the result: %s", type(exc).__name__)
+                record["error"] = f"layout: {type(exc).__name__}"
+                unusable = EngineResult("error", None, result.sql, error=record["error"])
+                return stages.finish(formatter.failure_reply(unusable, []), "error", record)
             if thread_id:
                 thread_state.STORE.set(thread_id, decision.state(result.sql))
                 thread_state.ANSWERS.set(thread_id, LastAnswer(result, decision, opening.text, shown.layout))
