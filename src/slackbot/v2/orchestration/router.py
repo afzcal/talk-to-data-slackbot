@@ -22,6 +22,20 @@ Action = Literal["answer", "ask", "refuse"]
 UNITS = ("count", "usd", "percent", "minutes", "other")
 SHAPES = ("number", "table", "chart")
 TIMEOUT_SECONDS = 20
+MAX_TOKENS = 300
+DEFINITIONS = {
+    "revenue": "Cash collected: the sum of amount_usd for payments in the period.",
+    "signups": "Users whose signup_date falls in the period.",
+    "churn_rate": "Paid subscriptions whose end_date falls in the month, divided by paid subscriptions active at any "
+    "point in the month.",
+    "churn_rate_month_start": "Like churn_rate, counting only paid subscriptions that started before the month; "
+    "only when asked about subscriptions active at the start of the month.",
+    "active_paid_subscriptions": "Paid subscriptions started before the period ends, with no end_date or one on or "
+    "after the period starts.",
+    "new_paid_subscriptions": "Paid subscriptions whose start_date falls in the period.",
+    "active_users": "Distinct users with at least one session in the period (MAU for a month).",
+    "trial_conversion_rate": "Of the trials whose 14 days are over, the share that converted.",
+}
 ASK_TEXT = "Could you say a bit more about what you'd like to know, for example which metric and which period?"
 REFUSE_TEXT = "I can't help with that one, but I can answer questions about Beam's users, subscriptions, payments, sessions, and trials."
 
@@ -41,22 +55,12 @@ method: card, paypal, apple_pay, google_pay).
 while open).
 
 Metrics, with the definitions to use:
-- revenue: cash collected, the sum of amount_usd for payments in the period.
-- signups: users whose signup_date falls in the period.
-- churn_rate: paid subscriptions whose end_date falls in the month, divided by paid subscriptions active at any \
-point in the month.
-- churn_rate_month_start: like churn_rate, counting only paid subscriptions that started before the month; only \
-when asked about subscriptions active at the start of the month.
-- active_paid_subscriptions: paid subscriptions started before the period ends, with no end_date or one on or \
-after the period starts.
-- new_paid_subscriptions: paid subscriptions whose start_date falls in the period.
-- active_users: distinct users with at least one session in the period (MAU for a month).
-- trial_conversion_rate: of the trials whose 14 days are over, the share that converted.
+{metrics}
 - Anything else: name the metric in snake_case and define it in one sentence from the tables above.
 
 Choose one action:
-- "answer" when the tables can answer it. Write "question" as a standalone question for the analyst, with the \
-metric, any filters, and the period spelled out.
+- "answer" when the tables can answer it. If the message isn't already a standalone question with its metric, \
+filters, and period (a follow-up, a relative or missing date, a vague metric), write "question" as one.
 - "ask" when the question is too vague to pick a metric (e.g. "How are we doing?", "Which market is doing best?"). \
 Write "reply": one short question offering two or three concrete options, e.g. "Do you mean revenue, active paid \
 subscriptions, or churn rate, and for August 2026 or the last three months?"
@@ -79,9 +83,10 @@ Shape: "chart" if they ask to plot, chart, graph, or visualize; "table" for a br
 periods; otherwise "number".
 Unit of the main value: "count", "usd", "percent" (rates and shares), "minutes", or "other".
 
-JSON keys: action, question, metric, definition, period, filters (a list of short strings), unit, shape, \
-chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label (charts only, with the unit, e.g. "Revenue \
-(USD)"), reply (ask and refuse only)."""
+JSON keys, leaving out any that don't apply: action, question (only when rewritten), metric, definition (only for \
+a metric not listed above), period, filters (a list of short strings), unit, shape, chart_title (charts only, e.g. \
+"Monthly revenue, 2025"), y_label (charts only, with the unit, e.g. "Revenue (USD)"), reply (ask and refuse \
+only).""".format(metrics="\n".join(f"- {name}: {text}" for name, text in DEFINITIONS.items()))
 
 
 @dataclass(frozen=True)
@@ -142,6 +147,7 @@ def _complete(messages: list[dict]) -> str:
         messages=messages,
         response_format={"type": "json_object"},
         temperature=0,
+        max_tokens=MAX_TOKENS,
         timeout=TIMEOUT_SECONDS,
     )
     return response.choices[0].message.content
@@ -182,11 +188,12 @@ def _decision(data: dict, question: str) -> Decision:
     if action != "answer":
         raise ValueError(f"unknown action {action!r}")
     filters = data.get("filters")
+    metric = _text(data, "metric")
     return Decision(
         "answer",
         _text(data, "question") or question,
-        metric=_text(data, "metric"),
-        definition=_text(data, "definition"),
+        metric=metric,
+        definition=_text(data, "definition") or DEFINITIONS.get(metric, ""),
         period=_text(data, "period"),
         filters=tuple(str(f) for f in filters) if isinstance(filters, list) else (),
         unit=data.get("unit") if data.get("unit") in UNITS else "other",

@@ -167,3 +167,29 @@ def test_a_failed_warm_up_call_is_only_logged(monkeypatch, caplog):
     monkeypatch.setattr(litellm, "completion", down)
     router.warm_up()
     assert "ConnectionError" in caplog.text
+
+
+def test_a_listed_metric_takes_its_definition_from_the_list():
+    decision = route("What was churn in April 2026?", complete=FakeLLM({"action": "answer", "metric": "churn_rate"}))
+    assert decision.definition == router.DEFINITIONS["churn_rate"]
+    assert router.DEFINITIONS["churn_rate"] in router.SYSTEM_PROMPT
+
+
+def test_the_routers_own_definition_wins_for_an_unlisted_metric():
+    llm = FakeLLM({"action": "answer", "metric": "avg_session_minutes", "definition": "Mean duration_minutes."})
+    assert route("q", complete=llm).definition == "Mean duration_minutes."
+
+
+def test_the_router_call_is_capped_in_length(monkeypatch):
+    import litellm
+
+    calls = []
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs)
+        message = SimpleNamespace(content='{"action": "ask", "reply": "Which metric?"}')
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    route("How are we doing?")
+    assert calls[0]["max_tokens"] == router.MAX_TOKENS
