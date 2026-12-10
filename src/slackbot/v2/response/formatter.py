@@ -419,7 +419,7 @@ def _draw(shown: Shown, decision: Decision) -> str | None:
         return None
 
 
-def compose(sentence: str, shown: Shown, decision: Decision, result: EngineResult) -> BotReply:
+def compose(sentence: str, shown: Shown, decision: Decision, result: EngineResult, calculation: str = "") -> BotReply:
     """Write the reply: the opening sentence, the table, list, or chart numbers, and the footer.
 
     Parameters
@@ -432,6 +432,8 @@ def compose(sentence: str, shown: Shown, decision: Decision, result: EngineResul
         The router's terms, for the footer and the chart's title.
     result : EngineResult
         For the SQL and the source.
+    calculation : str
+        For a rate, the line under the sentence that says what its two counts counted.
 
     Returns
     -------
@@ -444,7 +446,7 @@ def compose(sentence: str, shown: Shown, decision: Decision, result: EngineResul
         chart_path = _draw(shown, decision)
         layout = "chart" if chart_path else "table"
     body = _body(shown, "table" if layout == "chart" else layout)
-    parts = [strip_links(sentence), *body, shown.note, footer(decision, result)]
+    parts = [strip_links(sentence), strip_links(calculation), *body, shown.note, footer(decision, result)]
     shown.layout = layout
     return BotReply(text="\n".join(part for part in parts if part), route="answer", sql=result.sql, chart_path=chart_path)
 
