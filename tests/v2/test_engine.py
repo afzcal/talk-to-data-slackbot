@@ -221,7 +221,7 @@ def test_the_prompt_carries_the_question_terms_and_sql_rules():
     assert "Metric: churn_rate" in prompt
     assert f"Definition: {CHURN.definition}" in prompt
     assert "Period: April 2026" in prompt
-    assert "Filters: paid plans" in prompt
+    assert "Filters (they pick who counts; a date in them doesn't change the period): paid plans" in prompt
     for rule in ("DATE_TRUNC('month'", "never TO_CHAR", "< the first day of the next", "CAST(", "no ROUND", "--"):
         assert rule in prompt
     assert "ratio between 0 and 1" in prompt
@@ -235,7 +235,7 @@ def test_a_follow_up_carries_its_terms_even_when_the_question_is_not_rewritten()
         "Metric: churn_rate",
         f"Definition: {CHURN.definition}",
         "Period: May 2026",
-        "Filters: paid plans",
+        "Filters (they pick who counts; a date in them doesn't change the period): paid plans",
     ]
 
 
@@ -469,3 +469,12 @@ def test_the_prompt_says_to_lay_out_the_months_first_for_a_measure_of_each_month
     assert "generate_series" in prompt
     assert "never group them by one of their own dates" in prompt
     assert "September 2026" in prompt
+
+
+def test_the_prompt_says_a_filters_date_picks_who_counts_and_keeps_the_period():
+    request = EngineRequest(
+        "What was July 2026 churn for users who signed up in 2024?", "churn_rate", period="July 2026",
+        filters=("signed up in 2024",), period_start="2026-07-01", period_end="2026-08-01",
+    )
+    prompt = build_prompt(request)
+    assert "Filters (they pick who counts; a date in them doesn't change the period): signed up in 2024" in prompt

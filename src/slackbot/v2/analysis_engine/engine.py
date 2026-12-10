@@ -147,7 +147,7 @@ def build_prompt(request: EngineRequest) -> str:
         ("Metric", request.metric),
         ("Definition", request.definition),
         ("Period", _period_line(request)),
-        ("Filters", ", ".join(request.filters)),
+        ("Filters (they pick who counts; a date in them doesn't change the period)", ", ".join(request.filters)),
     ):
         if value:
             lines.append(f"{label}: {value}")

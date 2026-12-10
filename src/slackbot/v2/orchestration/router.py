@@ -156,6 +156,9 @@ Write "period" in words with months spelled out ("April 2026", "2024", "January 
 write "September 2026 (through the 24th, when the data ends)". When the period has bounds, also give \
 "period_start" (its first day) and "period_end" (the day after its last day) as YYYY-MM-DD, e.g. 2026-04-01 and \
 2026-05-01 for April 2026.
+Dates that pick who counts ("users who signed up in 2024", "subscriptions that started in 2025") are filters, not \
+the period: write them in "filters" as they are, e.g. "signed up in 2024". The period is when the measure is taken \
+(the month churn or revenue is measured in), so never stretch it to reach a filter's date.
 
 Follow-ups: "thread_state" is what the bot's last answer in this thread settled. If the message is a follow-up \
 ("And in May?", "What about annual plans?", "By country?"), keep its metric, definition, filters, period, and \
@@ -169,7 +172,7 @@ Unit of the main value: "count", "usd", "percent" (rates and shares), "minutes",
 
 JSON keys, leaving out any that don't apply: action, question (only when rewritten), metric, label and definition \
 (only for a metric not listed above), period, period_start, period_end, filters (short plain strings for what \
-the question restricts to, e.g. "paid plans" or "India"; never what it groups by), unit, shape, chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label \
+the question restricts to, e.g. "paid plans", "India", or "signed up in 2024"; never what it groups by), unit, shape, chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label \
 (charts only, with the unit, e.g. "Revenue (USD)"), reply (ask and refuse only), layout (reformat only).""".format(
     metrics="\n".join(
         f"- {name} ({metric.label}): {metric.definition}{' ' + metric.hint if metric.hint else ''}"

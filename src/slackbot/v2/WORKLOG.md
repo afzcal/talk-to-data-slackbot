@@ -7,12 +7,13 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - Rules: stay in this folder, never open `.env`, never start Slack, don't change `semantic_layer/`, test first, one commit per fix, at most 16 real `answer()` calls on the brief's check questions.
 - Steps, in the owner's order (the next one to do is the first unchecked):
   - [x] 1. **Monthly churn series** (brief fix 1). Done, test first: `engine.SQL_RULES` tells PandasAI to lay out the months first (`generate_series`, ending no later than September 2026), count anything that lasts over time in every month it was active and an end in the month it falls in, and never filter such rows to the period or group them by their own dates. `periods.bounds` reads a `generate_series` of months as the query's bounds (from its first value to a step past its last), so the period check doesn't send a correct series back with "bound it from ..." (that retry would invite the old filter). `dates.drop_after_data` (called in `formatter.present`) leaves out rows of a monthly series after September 2026. No change to `semantic_layer/`. My own SQL for 2025 is in `.scratch/r4_churn_2025.txt` (January 0.58% ... December 1.98%; 4,123 to 7,469 active). Real check: step 6.
-  - [ ] 2. **A signup year is a filter, not the period** (brief fix 4).
+  - [x] 2. **A signup year is a filter, not the period** (brief fix 4). Done, test first: the router's prompt says dates that pick who counts ("signed up in 2024") go in `filters` as written, and the period is when the measure is taken, never stretched to reach a filter's date; the filter examples now include "signed up in 2024". The engine prompt's filter line reads "Filters (they pick who counts; a date in them doesn't change the period): ...". Two engine tests that asserted the old label changed with it.
   - [ ] 3. **Quartiles and percentiles over users are answered** (brief fix 3).
   - [ ] 4. **Data-start answer, and "none found"** (brief fix 2).
   - [ ] 5. **Show how a rate was calculated** (brief fix 5).
-  - [ ] 6. **Real runs and write-up:** the brief's check questions, a "Round 4" section in `BUILD_NOTES.md`, and this log closed.
-- Real `answer()` calls used: 0 of 16.
+  - [ ] 6. **Real runs and write-up:**
+    - Run 1, 16:26 ET (`.scratch/r4_run1.txt`), after step 1: "churn by month in 2025" (answer, 9.09 s) and "chart churn for each month of 2025" (answer, 8.88 s). Both laid the months out with `generate_series` and returned all 12 months of 2025, each matching my SQL exactly (`.scratch/r4_churn_2025.txt`: January 0.58%, 24 of 4,123 ... December 1.98%, 148 of 7,469), with a chart and "Period: 2025". the brief's check questions, a "Round 4" section in `BUILD_NOTES.md`, and this log closed.
+- Real `answer()` calls used: 2 of 16.
 
 ## Review fixes, as built
 - **Review fixes: done** (2026-12-10, 14:09 to 14:52 ET). Claude Fable 5.2 built steps 1 to 5; Claude Opus 5.5 took over at 14:38 ET and built steps 6 to 9, including two follow-ups the real runs called for (8a and 8b). Written up in `BUILD_NOTES.md` under "After review: Critical and Important fixes". Nothing is in progress or running.

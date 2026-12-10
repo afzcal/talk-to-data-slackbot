@@ -380,3 +380,27 @@ def test_the_router_call_is_capped_in_length(monkeypatch):
     monkeypatch.setattr(litellm, "completion", fake_completion)
     route("How are we doing?")
     assert calls[0]["max_tokens"] == router.MAX_TOKENS
+
+
+def test_dates_that_pick_who_counts_are_filters_not_the_period():
+    prompt = " ".join(router.SYSTEM_PROMPT.split())
+    assert "Dates that pick who counts" in prompt
+    assert '"signed up in 2024"' in prompt
+    assert "The period is when the measure is taken" in prompt
+
+
+def test_a_signup_year_stays_a_filter_beside_the_measured_month():
+    reply = json.dumps(
+        {
+            "action": "answer",
+            "metric": "churn_rate",
+            "period": "July 2026",
+            "period_start": "2026-07-01",
+            "period_end": "2026-08-01",
+            "filters": ["paid plans", "signed up in 2024"],
+            "unit": "percent",
+        }
+    )
+    decision = route("What was July 2026 churn for users who signed up in 2024?", complete=lambda messages: reply)
+    assert (decision.period, decision.period_start, decision.period_end) == ("July 2026", "2026-07-01", "2026-08-01")
+    assert decision.filters == ("paid plans", "signed up in 2024")
