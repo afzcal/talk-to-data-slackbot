@@ -35,12 +35,11 @@ Read `PROJECT_CONTEXT.md` first for what this project is. The designs are in `do
 
 ## PandasAI
 - Use PandasAI 3.0.0 only, the pinned version. Check https://docs.pandas-ai.com/v3 before writing or changing PandasAI code; code written for older versions (v1, v2) won't work.
-- Keep each version's PandasAI datasets under its own name: `beam-v1/<table>` and `beam-v2/<table>`.
-- Facts about 3.0.0 checked in this repo's environment (2026-12-09):
-  - `pai.create()` writes `datasets/<org>/<table>/schema.yaml`, and charts go to `exports/charts/`. Both land next to the nearest `pyproject.toml` above the working folder, so run from the repo root (both folders are git-ignored).
-  - `${DB_PASS}`-style placeholders in the connection are not filled in, although the v3 docs say they are. Pass real values from the environment, so the saved `schema.yaml` holds the database password in plain text. Never print, log, or copy it.
-  - The connection's `port` must be an integer.
-  - `pai.create(path=..., description=..., source={"type": "postgres", "connection": {...}, "table": ...}, columns=[...])` with a `LiteLLM(model=...)` from `pandasai_litellm.litellm` set through `pai.config.set({"llm": ...})` answered a revenue question correctly in about 5 seconds, as a `NumberResponse`.
+- **Never call `pai.create()` and never write `datasets/`.** `pai.create()` saves `datasets/<org>/<table>/schema.yaml` with the database password in plain text, and 3.0.0 doesn't fill in `${DB_PASS}`-style placeholders (the v3 docs say it does; it doesn't). Build each dataset in memory instead, so the password is only ever read from the environment:
+  - Load the table's `semantic_layer/<table>.yaml`, add `source.connection` from the `DB_*` variables (`port` as an integer), and pass it to `SemanticLayerSchema(**spec)` (`pandasai.data_loader.semantic_layer_schema`).
+  - `DatasetLoader.create_loader_from_schema(schema, "beam-vN/<table>").load()` (`pandasai.data_loader.loader`) returns a dataframe you can `.chat()` with or pass to `pai.chat()`. Use `beam-v1/…` or `beam-v2/…` for your version.
+  - Checked 2026-12-09: with a `LiteLLM(model=...)` from `pandasai_litellm.litellm` set through `pai.config.set({"llm": ...})`, this answered a revenue question correctly in about 6 seconds, as a `NumberResponse`, and wrote no files.
+- Never print or log a connection, the password, or any token. Charts go to `exports/charts/` and PandasAI logs to `pandasai.log`, both next to the nearest `pyproject.toml` above the working folder: run from the repo root (both are git-ignored).
 - PandasAI rewrites SQL before running it. SQL that survives the rewrite:
   - `DATE_TRUNC('month', ...)`, never `TO_CHAR(..., 'YYYY-MM')` (the format is dropped).
   - Cast to `NUMERIC` before dividing, e.g. `ROUND(CAST(x AS NUMERIC) / COUNT(*), 4)` (a `DOUBLE PRECISION` cast breaks `ROUND`).
