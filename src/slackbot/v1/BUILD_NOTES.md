@@ -125,7 +125,7 @@ Times are for `answer()`, after the warm-up unless marked cold. Stages are intak
 | # | Question | Reply | Time (router + engine) |
 |---|---|---|---|
 | 1 | How many users signed up in 2024? | 6,014 | 4.96 s (1.95 + 3.01), first call after warm-up |
-| 2 | What was our total revenue in March 2026? | $91,632 | 3.97 s (1.73 + 2.24) |
+| 2 | What was our total revenue in March 2026? | \$91,632 | 3.97 s (1.73 + 2.24) |
 | 3 | What share of our users are in India? | 20.02% | 4.22 s (1.44 + 2.78) |
 | 9 | Plot monthly revenue for 2025. | A seaborn line chart plus a 12-row table (Sep 2025 spike visible) | 4.39 s (1.49 + 2.64, chart 0.26) |
 | hello | hello | The introduction | 0.00 s |
@@ -149,3 +149,84 @@ First call compared with later calls: the warm-up takes 4.6 to 5.5 s at startup.
 ### Left for round 3
 
 Output checks (empty answers, user-level rows), the formatter's definition and period line, the logger, the answer cache (which would make a repeated question nearly instant), and SQL on request.
+
+## Round 3: the rest of the design, and the owner's Slack feedback (2026-12-10)
+
+### What I built
+
+| Subsystem | File | Round 3 change |
+|---|---|---|
+| Intake | `intake/parser.py` | A thread reply also sent to the channel is kept. |
+| Orchestration | `orchestration/cache.py`, `orchestration/router.py`, `orchestration/memory.py` | Answer Cache. The router recognizes requests about the last answer ("show it as a table", "make it more readable", "show me the SQL"). Thread memory keeps the result behind an answer, so it can be reshaped. |
+| Analysis Engine | `analysis_engine/engine.py` | An empty answer gets the engine's single retry, with a hint. |
+| Response | `response/checks.py`, `response/writer.py`, `response/formatter.py`, `response/charts.py`, `response/logger.py` | Output Checks, the writer, the Formatter's new reply shape, charts through the last complete month, and the Logger (`logs/v1_questions.jsonl`). |
+| Slack | `slack_app.py` | "Working on it..." only after one second, and deleted once the answer is posted; replies without a mention in channel threads the bot answered in. |
+
+`llm.py` holds the small JSON LLM call the router and the writer share. `tests/v1/conftest.py` blocks every real LLM call in tests and keeps the question log out of the repo.
+
+### Choices the design didn't settle
+
+1. **A writer call after the engine.** Every reply opens with one plain sentence and ends with a definition-and-period line. One small LLM call writes both, plus readable table headers, from the question, the answer as Python already rounded it, and the SQL. Because it reads the SQL, the definition line says what was actually computed, which is what makes a wrong definition easy to spot. Having the router write a template before the data was the cheaper option, but it can't see the SQL or the rows. The writer adds about 1.3 to 2 seconds.
+
+2. **The writer can't change numbers.** A single value goes in by Python through a `{value}` placeholder. Any other number in the sentence must appear in the answer, the table, or the question; if one doesn't, the reply falls back to "The answer is …". Code-style names lose their underscores, and bare numbers of four or more digits get separators (years don't).
+
+3. **Output checks.** An error has already had the engine's one retry, so it's said plainly, with a suggestion. An empty answer goes through that same single retry, with a hint to check filters and dates, rather than a second full run that would double the LLM calls. A table with identifier columns (`user_id`, `subscription_id`, and so on) is refused like the input guardrail does. A missing definition line gets the period read from the SQL's dates.
+
+4. **Reply shape.** The reply runs in this order:
+   - The sentence.
+   - For several rows, a table: readable headers, months written out ("January 2025"), rates as percentages, money with \$, and labels on the left. Breakdowns by category are ranked largest first, and tables are capped at 20 rows.
+   - The definition line in italics.
+   - Notes: an assumed period, or "September 2026 has 24 days of data so far."
+
+5. **Charts.** Monthly rows plot through August 2026. When September 2026 was in the data, the reply ends with "Through August 2026, the last complete month. September 2026 has 24 days of data so far, so it isn't plotted." The numbers go in the same message as the image, as the upload's comment. Amount axes start at zero, and labels don't repeat the unit ("Revenue (USD)", not "Revenue usd (USD)").
+
+6. **Requests about the last answer.** Clear ones ("show it as a table", "plot that", "reformat that", "make it more readable", "show me the SQL") are caught by rule when the thread has an earlier answer. They need no LLM call and don't re-run the question; the router can also return "reshape" for other wordings. The stored sentence and definition are reused, so a reshape takes no time. "More readable" gives one bullet per row. "Show me the SQL" is the design's "SQL on request".
+
+7. **The answer cache** has two keys:
+   - The question as asked, used only in a thread with no earlier turn. A hit skips the router too.
+   - The router's standalone question with its output shape.
+
+   Only answers are kept. An entry whose chart file is gone counts as a miss. It holds up to 500 answers, in memory.
+
+8. **The logger** writes one JSON line per question: the question, the standalone question, the tables, the route, any cache hit, the SQL, the answer, the chart path, and the seconds per stage. A failed write never breaks a reply.
+
+9. **Slack.**
+   - The working note is a one-second timer, canceled if the answer is ready first; once posted, the note is deleted after the reply.
+   - Threads the bot answered in are kept in memory (up to 5,000), so after a restart an old thread needs a mention again.
+   - A channel message that mentions the bot is left to the `app_mention` listener, so it isn't answered twice.
+
+### Real runs (9 of 12)
+
+All after the warm-up. Total seconds (router + engine + response):
+
+| # | Question | Reply's sentence | Total s (router + engine + response) |
+|---|---|---|---|
+| 2 | What was our total revenue in March 2026? | Total revenue in March 2026 was \$91,632. | 5.34 (1.57 + 2.48 + 1.29) |
+| 7 | How much revenue came from each payment method in 2024? | In 2024, card brought in the most revenue, \$185,530, followed by PayPal at \$76,960, Google Pay at \$57,050, and Apple Pay at \$55,690. (table alphabetical; fixed) | 5.23 (1.25 + 2.10 + 1.88) |
+| 9 | Plot monthly revenue for 2025. | Monthly revenue for 2025 started at \$40,690 in January and rose to \$67,520 in December, with the highest revenue of \$93,980 in September 2025. Then the chart and a 12-row table. | 5.57 (1.41 + 2.14 + 2.02) |
+| 5 | Which device type do most users sign up on? | The device type most users sign up on is Web with 10466 signups. (separator since added) | 5.01 (1.21 + 2.55 + 1.26) |
+| 6 | How many trials started in September 2026? | In September 2026, 893 trials started. | 4.78 (1.22 + 2.28 + 1.28) |
+| 2 | (again, in a new thread) | The same reply, from the cache | 0.00 |
+| 8 | What was the monthly churn rate for paid plans in April 2026? | The monthly churn rate for paid plans in April 2026 was 4.02%. | 9.90 (1.36 + 3.24 + 5.30; the writer call was slow this once) |
+| 11 | And in May? (same thread) | The monthly churn rate for paid plans in May 2026 was 4.36%. Same definition and SQL shape. | 5.83 (1.42 + 2.86 + 1.55) |
+| 7 | (again, after the fixes) | In 2024, card brought in the most revenue, \$185,530, followed by PayPal at \$76,960. Then a ranked table. | 6.07 (1.50 + 3.10 + 1.47) |
+
+### Before and after
+
+1. **Question 2.**
+   - Before: `$91,632`
+   - After: "Total revenue in March 2026 was \$91,632." Then: "_Revenue is cash collected: the sum of all payments taken from March 1 to March 31, 2026._"
+
+2. **Question 8.**
+   - Before: `4.02%`
+   - After: "The monthly churn rate for paid plans in April 2026 was 4.02%." Then: "_Churn rate is the number of paid monthly and annual subscriptions that ended in April 2026 divided by the number of paid subscriptions active at any point in April 2026._"
+
+3. **Question 9.**
+   - Before: the chart with "*Monthly Revenue for 2025*" over a table headed `month  monthly_revenue`.
+   - After: the chart with the sentence above, a table headed "Month" and "Revenue (USD)" with "January 2025 … \$40,690", and "_Revenue is cash collected: the sum of all payments taken from January 1 to December 31, 2025, by month._"
+
+### Problems hit
+
+- **Real LLM calls in tests.** Once the writer existed, one test run reached OpenAI through it (a few small calls) before `conftest.py` blocked real LLM calls in every test.
+- **Fixed after the first real run:** the payment-method table came back alphabetical under a sentence that ranked it, an axis read "Revenue usd (USD)", and a sentence copied "10466" without a separator.
+- **Slower answers.** A typical answer now takes 5 to 6 seconds, against 4 to 5 in round 2, because the writer adds 1.3 to 2 seconds (once 5.3). Repeated questions take no time, thanks to the cache.
