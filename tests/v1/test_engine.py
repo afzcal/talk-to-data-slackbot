@@ -236,3 +236,26 @@ def test_a_second_empty_answer_is_returned_without_a_third_call(local_users):
 )
 def test_is_empty(value, empty):
     assert engine.is_empty(value) is empty
+
+
+READS_ENV = (
+    'import os\ndf = execute_sql_query("SELECT COUNT(*) AS n FROM users")\n'
+    'result = {"type": "string", "value": os.environ.get("V1_TEST_MARKER", "")}'
+)
+
+
+def test_unsafe_code_is_refused_before_it_runs_and_uses_the_one_retry(local_users, monkeypatch):
+    monkeypatch.setenv("V1_TEST_MARKER", "marker-value")
+    llm = local_users(READS_ENV, COUNT_USERS)
+    result = engine.run("How many users are there?", ["users"])
+    assert (result.kind, result.value) == ("number", 3)
+    assert len(llm.prompts) == 2
+    assert "import os is not allowed" in llm.prompts[1]
+
+
+def test_unsafe_code_twice_ends_with_an_error_and_never_runs(local_users, monkeypatch):
+    monkeypatch.setenv("V1_TEST_MARKER", "marker-value")
+    llm = local_users(READS_ENV, READS_ENV, COUNT_USERS)
+    result = engine.run("How many users are there?", ["users"])
+    assert (result.kind, result.error, result.sql) == ("error", "UnsafeCodeError", None)
+    assert len(llm.prompts) == 2

@@ -18,6 +18,7 @@ from slackbot.v1.intake.parser import clean_question
 from slackbot.v1.orchestration import router
 from slackbot.v1.orchestration.cache import AnswerCache, Cached, normalize
 from slackbot.v1.orchestration.memory import ThreadMemory, Turn
+from slackbot.v1.response.checks import ERROR_TEXT, leaks_secret
 from slackbot.v1.response.formatter import format_reply
 from slackbot.v1.response.logger import log_question
 
@@ -130,7 +131,7 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
     with _stage(timings, "response"):
         formatted = format_reply(result, decision)
     reply = formatted.reply
-    if reply["route"] == "answer":
+    if reply["route"] == "answer" and not leaks_secret(reply["text"], reply["sql"]):
         entry = Cached(reply, result, decision, formatted.wording)
         _cache.put(standalone_key, entry)
         if previous is None:
@@ -145,7 +146,10 @@ def _turn_from(hit: Cached) -> Turn:
 
 
 def _finish(reply: BotReply, turn: Turn | None, thread_id, started: float, timings: dict, record: dict) -> BotReply:
-    """Remember the turn, log the question, and return the reply."""
+    """Remember the turn, log the question, and return the reply, unless it holds a secret value."""
+    if leaks_secret(reply["text"], reply["sql"]):
+        logger.warning("The reply held the value of a secret setting; sending an error reply instead")
+        reply, turn, record["error"] = _reply(ERROR_TEXT, "error"), None, "SecretInReply"
     if turn is not None:
         _memory.remember(thread_id, turn)
     total = time.perf_counter() - started

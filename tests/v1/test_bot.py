@@ -270,3 +270,47 @@ def test_every_question_goes_to_the_log(monkeypatch, routes, question_log_in_tmp
     assert lines[0]["user_id"] == "U1"
     assert set(lines[0]["seconds"]) == {"intake", "router", "engine", "response", "total"}
     assert "$91,632" in lines[0]["answer"]
+
+
+def test_a_router_failure_gets_a_short_error_reply_and_skips_the_engine(monkeypatch):
+    def down(messages):
+        raise TimeoutError("router timed out")
+
+    monkeypatch.setattr(router, "_call_llm", down)
+    monkeypatch.setattr(engine, "run", no_engine)
+    reply = bot.answer("What was our total revenue in March 2026?", thread_id="C1:1.0")
+    assert reply == {"text": router.UNREADABLE_TEXT, "route": "error", "sql": None, "chart_path": None}
+    assert bot._memory.get("C1:1.0") is None
+
+
+FAKE_KEY = "sk-test-not-a-real-key-0123456789"
+FAKE_HOST = "db.example-host.internal"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        EngineResult("string", f"The setting is {FAKE_KEY}.", "SELECT 1"),
+        EngineResult("dataframe", pd.DataFrame({"market": ["US"], "model": [FAKE_KEY]}), "SELECT market"),
+        EngineResult("number", 3, f"SELECT COUNT(*) FROM users WHERE '{FAKE_HOST}' <> ''"),
+    ],
+)
+def test_a_reply_holding_a_secret_value_is_replaced_by_an_error(monkeypatch, routes, question_log_in_tmp, result):
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("DB_HOST", FAKE_HOST)
+    routes(Decision("answer", "How many users signed up in each market in 2024?", tables=["users"], output="table"))
+    monkeypatch.setattr(engine, "run", lambda *a, **k: result)
+    reply = bot.answer("How many users signed up in each market in 2024?", thread_id="C1:1.0")
+    assert reply == {"text": ERROR_TEXT, "route": "error", "sql": None, "chart_path": None}
+    assert FAKE_KEY not in question_log_in_tmp.read_text()
+    assert FAKE_HOST not in question_log_in_tmp.read_text()
+    assert bot._memory.get("C1:1.0") is None
+    assert bot.answer("How many users signed up in each market in 2024?", thread_id="C1:2.0")["route"] == "error"
+
+
+def test_short_settings_with_key_in_the_name_are_not_treated_as_secrets(monkeypatch, routes):
+    monkeypatch.setenv("TOKENIZERS_PARALLELISM", "false")
+    monkeypatch.setenv("SOME_KEY", "3")
+    routes(Decision("answer", "How many users signed up in 2024?", tables=["users"], output="number", unit="count"))
+    monkeypatch.setattr(engine, "run", lambda *a, **k: EngineResult("number", 3, "SELECT false"))
+    assert bot.answer("How many users signed up in 2024?")["route"] == "answer"

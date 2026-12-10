@@ -4,7 +4,8 @@ Greetings get an instant reply by rule. Everything else goes to one small LLM ca
 returns JSON: the action, the tables the answer needs, the question rewritten to stand
 alone (for follow-ups like "And in May?"), and how the answer should look. For a
 follow-up, the previous question and its SQL go to the engine as context, so the
-answer keeps the same definition and filters.
+answer keeps the same definition and filters. If the call fails, the router fails closed:
+the person is asked to try again, and the question never reaches the engine unscreened.
 """
 
 import json
@@ -20,7 +21,7 @@ from slackbot.v1.orchestration.memory import Turn
 
 logger = logging.getLogger(__name__)
 
-Action = Literal["answer", "ask", "refuse", "reshape"]
+Action = Literal["answer", "ask", "refuse", "reshape", "error"]
 Output = Literal["number", "table", "chart", "text", "list", "sql"]
 Unit = Literal["count", "usd", "percent", "minutes", "none"]
 OUTPUTS = ("number", "table", "chart", "text")
@@ -54,6 +55,7 @@ ASK_TEXT = (
     "Which measure do you mean (for example revenue, signups, churn, or active users), "
     "and for which period?"
 )
+UNREADABLE_TEXT = "I couldn't read that question, please try again."
 REFUSE_TEXT = (
     "I can't help with that. I answer questions about Beam's users, subscriptions, payments, sessions, "
     "and trials."
@@ -92,7 +94,7 @@ class Decision:
 
     Attributes
     ----------
-    action : {"answer", "ask", "refuse"}
+    action : {"answer", "ask", "refuse", "reshape", "error"}
     question : str
         The question for the engine, standalone.
     tables : list of str
@@ -100,7 +102,7 @@ class Decision:
     context : str | None
         For follow-ups: the previous question and its SQL.
     text : str | None
-        The reply itself, for ask and refuse.
+        The reply itself, for ask, refuse, and error.
     output : {"number", "table", "chart", "text"}
         How the answer should look.
     unit : {"count", "usd", "percent", "minutes", "none"}
@@ -112,7 +114,7 @@ class Decision:
     follow_up : bool
         Whether the question builds on the thread's previous turn.
     remember : bool
-        False for greetings, which shouldn't replace the thread's last question.
+        False for greetings and router failures, which shouldn't replace the thread's last question.
     """
 
     action: Action
@@ -186,9 +188,15 @@ def reshape_request(message: str) -> str | None:
     return None
 
 
+class RouterReplyError(ValueError):
+    """The router's reply has no action it knows."""
+
+
 def _parse(raw: str, question: str) -> Decision:
     data = json.loads(raw)
-    action = data.get("action") if data.get("action") in ("answer", "ask", "refuse", "reshape") else "answer"
+    action = data.get("action")
+    if action not in ("answer", "ask", "refuse", "reshape"):
+        raise RouterReplyError(f"unknown action {action!r}")
     if action == "reshape":
         shape = data.get("output") if data.get("output") in ("table", "chart", "list") else "list"
         return Decision("reshape", question, output=shape)
@@ -231,9 +239,9 @@ def route(question: str, previous: Turn | None = None) -> Decision:
         return Decision("reshape", question, output=shape)
     try:
         decision = _parse(_call_llm(_messages(question, previous)), question)
-    except Exception as exc:  # noqa: BLE001 - the guardrails already ran, so answer as asked
-        logger.warning("Router failed with %s; answering the question as asked", type(exc).__name__)
-        return Decision("answer", question)
+    except Exception as exc:  # noqa: BLE001 - fail closed: an unscreened question never reaches the engine
+        logger.warning("Router failed with %s; asking the person to try again", type(exc).__name__)
+        return Decision("error", question, text=UNREADABLE_TEXT, remember=False)
     if decision.follow_up and previous is not None and previous.route == "answer":
         decision.context = follow_up_context(previous)
     return decision

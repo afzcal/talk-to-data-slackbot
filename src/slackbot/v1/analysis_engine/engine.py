@@ -27,6 +27,7 @@ from pandasai.core.response import (
 
 from slackbot import pandasai_postgres
 from slackbot.v1 import llm
+from slackbot.v1.analysis_engine.code_check import check_code
 from slackbot.v1.analysis_engine.database import Database
 from slackbot.v1.analysis_engine.semantic_layer import (
     REPO_ROOT,
@@ -103,7 +104,7 @@ def is_empty(value: Any) -> bool:
 
 
 class _RecordingAgent(Agent):
-    """A PandasAI Agent that keeps the SQL its code runs and retries at most once."""
+    """A PandasAI Agent that checks its code, keeps the SQL it runs, and retries at most once."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -115,14 +116,15 @@ class _RecordingAgent(Agent):
 
     def _run(self, code: str):
         self.sql_queries = []
+        check_code(code)
         return self._response_parser.parse(self.execute_code(code), code)
 
     def ask(self, query: str, output_type: str | None = None):
         """Like ``Agent.chat``, with exactly one more attempt after an error or an empty answer.
 
         The failed code and its error go back to the LLM, as in PandasAI's own retries,
-        which can otherwise make several more LLM calls. A second empty answer is
-        returned as it is, for the output checks.
+        which can otherwise make several more LLM calls. Code the check refuses counts as
+        an error. A second empty answer is returned as it is, for the output checks.
         """
         self.start_new_conversation()
         self._state.output_type = output_type

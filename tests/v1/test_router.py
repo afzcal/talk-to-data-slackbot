@@ -103,15 +103,18 @@ def test_ask_or_refuse_without_a_reply_gets_a_default_text(llm):
     assert route("Do the thing").text
 
 
-def test_router_failure_falls_back_to_answering_as_asked(llm):
-    llm(RuntimeError("API down"))
+@pytest.mark.parametrize("reply", [RuntimeError("API down"), TimeoutError("slow"), "not json", '{"action": "answer", "quest',
+                                   {"action": "dance"}, {"question": "How many trials?"}])
+def test_a_router_failure_fails_closed_with_a_short_reply(llm, reply):
+    llm(reply)
     decision = route("How many trials started in September 2026?")
-    assert decision == Decision(action="answer", question="How many trials started in September 2026?")
+    assert decision.action == "error"
+    assert decision.text == router.UNREADABLE_TEXT == "I couldn't read that question, please try again."
+    assert decision.remember is False
 
 
-def test_bad_json_and_bad_fields_fall_back_to_safe_values(llm):
-    llm("not json", {"action": "dance", "question": "", "tables": ["refunds"], "output": "pie", "unit": "yen"})
-    assert route("How many users signed up in 2024?").tables == list(TABLES)
+def test_bad_fields_fall_back_to_safe_values(llm):
+    llm({"action": "answer", "question": "", "tables": ["refunds"], "output": "pie", "unit": "yen"})
     decision = route("How many users signed up in 2024?")
     assert decision.action == "answer"
     assert decision.question == "How many users signed up in 2024?"

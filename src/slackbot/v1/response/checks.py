@@ -5,6 +5,7 @@ is said plainly. Every answer must state its definition and period; when the wri
 couldn't give one, ``fallback_definition`` reads the period from the SQL.
 """
 
+import os
 import re
 from dataclasses import dataclass
 
@@ -23,6 +24,10 @@ EMPTY_TEXT = (
     "try another period or a broader question."
 )
 ID_COLUMN = re.compile(r"(^|_)id$", re.IGNORECASE)
+SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS", re.IGNORECASE)
+SECRET_SETTINGS = ("DB_USER", "DB_HOST")
+MIN_SECRET = 8  # shorter values under such names are flags like "false", not secrets
+MIN_SETTING = 4
 SQL_DATE = re.compile(r"'(\d{4}-\d{2}-\d{2})")
 
 
@@ -68,3 +73,22 @@ def fallback_definition(sql: str | None) -> str:
     if end.day == 1:
         end -= pd.Timedelta(days=1)
     return f"Period: {_day(start)} to {_day(end)}. {note}"
+
+
+def _secret_values() -> list[str]:
+    """The values of the environment's secrets: names with KEY, TOKEN, SECRET, or PASS, plus DB_USER and DB_HOST."""
+    return [
+        value for name, value in os.environ.items()
+        if (name.upper() in SECRET_SETTINGS and len(value) >= MIN_SETTING)
+        or (SECRET_NAME.search(name) and len(value) >= MIN_SECRET)
+    ]
+
+
+def leaks_secret(*texts: str | None) -> bool:
+    """True if any of the texts (a reply, its SQL) holds the value of a secret setting.
+
+    Model-written code can reach the environment by paths the code check misses, so the
+    final reply is checked too. Never logs or returns the value itself.
+    """
+    secrets = _secret_values()
+    return any(secret in text for text in texts if text for secret in secrets)
