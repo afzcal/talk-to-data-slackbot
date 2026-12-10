@@ -20,8 +20,8 @@ from slackbot.v1.orchestration.memory import Turn
 
 logger = logging.getLogger(__name__)
 
-Action = Literal["answer", "ask", "refuse"]
-Output = Literal["number", "table", "chart", "text"]
+Action = Literal["answer", "ask", "refuse", "reshape"]
+Output = Literal["number", "table", "chart", "text", "list", "sql"]
 Unit = Literal["count", "usd", "percent", "minutes", "none"]
 OUTPUTS = ("number", "table", "chart", "text")
 UNITS = ("count", "usd", "percent", "minutes", "none")
@@ -35,6 +35,15 @@ PERIOD_WORD = re.compile(
     r"\b(January|February|March|April|May|June|July|August|September|October|November|December|\d{4})\b",
     re.IGNORECASE,
 )
+BACK_REFERENCE = re.compile(
+    r"\b(it|that|this|them|those|these|the (last |previous )?(answer|result|reply|numbers|table))\b", re.IGNORECASE
+)
+RESHAPES = [
+    ("sql", re.compile(r"\b(sql|query)\b", re.IGNORECASE)),
+    ("table", re.compile(r"\b(as|in|into) (a )?table\b|\btabulate\b", re.IGNORECASE)),
+    ("chart", re.compile(r"\b(as|in|into) (a )?(chart|graph|plot)\b|^\s*(plot|chart|graph) (it|that|this|them)\b", re.IGNORECASE)),
+    ("list", re.compile(r"\b(re-?format|readable|clearer|easier to read|as (a )?list|bullet)", re.IGNORECASE)),
+]
 THANKS = re.compile(r"\b(thanks|thank you|thx|ty|cheers)\b", re.IGNORECASE)
 HELLO_TEXT = (
     "Hi! I answer questions about Beam's data: users, subscriptions, payments, sessions, and trials, "
@@ -58,12 +67,12 @@ Tables:
 Joins: payments.subscription_id = subscriptions.subscription_id; subscriptions, sessions, and trials link to users on user_id.
 
 Decide what to do with the new message. Reply with a JSON object with these keys:
-- "action": "answer" if the tables can answer it, "ask" if it's too vague to answer, "refuse" if it must not be answered.
+- "action": "answer" if the tables can answer it, "ask" if it's too vague to answer, "refuse" if it must not be answered, "reshape" if it asks to show the previous answer differently (as a table, chart, or list, or more readable) without changing what was asked.
 - "reply": for ask or refuse, the message to send; otherwise "".
 - "question": for answer, the full question to answer, standalone.
 - "follow_up": true if the new message builds on the previous turn.
 - "tables": the tables the answer needs.
-- "output": "chart" if asked to plot or chart; "table" for a breakdown by group or by month; "text" if the answer is a name or category; otherwise "number".
+- "output": "chart" if asked to plot or chart; "table" for a breakdown by group or by month; "text" if the answer is a name or category; otherwise "number". For reshape: "table", "chart", or "list".
 - "unit": "percent" for shares and rates (churn, conversion, share of users); "usd" for money; "minutes" for durations; "count" for counts; otherwise "none".
 - "assumed_period": only when the message names no period at all, the period you chose; otherwise "".
 - "title": for a chart, a short title with its period; otherwise "".
@@ -169,9 +178,20 @@ def _assumed_period(value, question: str) -> str:
     return "" if named else period
 
 
+def reshape_request(message: str) -> str | None:
+    """The shape asked for when a message is about the last answer ("show it as a table"), else None."""
+    for shape, pattern in RESHAPES:
+        if pattern.search(message) and (shape == "sql" or BACK_REFERENCE.search(message)):
+            return shape
+    return None
+
+
 def _parse(raw: str, question: str) -> Decision:
     data = json.loads(raw)
-    action = data.get("action") if data.get("action") in ("answer", "ask", "refuse") else "answer"
+    action = data.get("action") if data.get("action") in ("answer", "ask", "refuse", "reshape") else "answer"
+    if action == "reshape":
+        shape = data.get("output") if data.get("output") in ("table", "chart", "list") else "list"
+        return Decision("reshape", question, output=shape)
     reply = str(data.get("reply") or "").strip()
     if action == "ask":
         return Decision("ask", question, text=reply or ASK_TEXT)
@@ -206,6 +226,9 @@ def route(question: str, previous: Turn | None = None) -> Decision:
     if GREETING.match(question):
         text = THANKS_TEXT if THANKS.search(question) else HELLO_TEXT
         return Decision("ask", question, text=text, remember=False)
+    shape = reshape_request(question) if previous is not None and previous.route == "answer" else None
+    if shape is not None:
+        return Decision("reshape", question, output=shape)
     try:
         decision = _parse(_call_llm(_messages(question, previous)), question)
     except Exception as exc:  # noqa: BLE001 - the guardrails already ran, so answer as asked

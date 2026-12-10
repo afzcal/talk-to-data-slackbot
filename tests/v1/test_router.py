@@ -154,3 +154,41 @@ def test_setup_quiets_litellm_info_logs(monkeypatch):
     monkeypatch.setattr(logging.getLogger("LiteLLM"), "level", logging.NOTSET)
     llm._setup()
     assert logging.getLogger("LiteLLM").level == logging.WARNING
+
+
+@pytest.mark.parametrize(
+    "message, shape",
+    [
+        ("show it as a table", "table"),
+        ("Can you put that in a table?", "table"),
+        ("Reformat that", "list"),
+        ("make it more readable", "list"),
+        ("plot that", "chart"),
+        ("Show this as a chart please", "chart"),
+        ("show me the SQL", "sql"),
+        ("What query did you run?", "sql"),
+    ],
+)
+def test_requests_about_the_last_answer_reshape_it_without_the_llm(llm, message, shape):
+    calls = llm()
+    decision = route(message, previous=APRIL)
+    assert (decision.action, decision.output) == ("reshape", shape)
+    assert calls == []
+
+
+def test_a_new_question_that_asks_for_a_chart_is_not_a_reshape(llm):
+    calls = llm({"action": "answer", "question": "Plot monthly revenue for 2025.", "tables": ["payments"], "output": "chart"})
+    assert route("Plot monthly revenue for 2025.", previous=APRIL).action == "answer"
+    assert len(calls) == 1
+
+
+def test_without_an_earlier_answer_a_reshape_request_goes_to_the_llm(llm):
+    calls = llm({"action": "ask", "reply": "Which answer do you mean?"})
+    assert route("show it as a table").action == "ask"
+    assert len(calls) == 1
+
+
+def test_the_llm_can_ask_for_a_reshape_too(llm):
+    llm({"action": "reshape", "output": "table"})
+    decision = route("could you lay those numbers out in rows and columns", previous=APRIL)
+    assert (decision.action, decision.output) == ("reshape", "table")
