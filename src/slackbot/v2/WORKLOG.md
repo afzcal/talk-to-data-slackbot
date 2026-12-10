@@ -3,7 +3,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 
 ## Now
 - Round: 3 of 3 (started 2026-12-10 10:15 ET)
-- Real answer() calls used this round: 0 of 12. The verified-question check ran its SQL directly, which doesn't count.
+- Real answer() calls used this round: 5 of 12 (questions 8, 11, and 2, plus "can you reformat that" and "sql" in question 8's thread, which reach neither OpenAI nor the database but are counted anyway). Output: `.scratch/real_run_r3_batch1.txt`. A dry run of all 19 verified questions with no OpenAI call (`.scratch/dry_run.py`) doesn't count.
 - Last commit: see `git log`; this file is committed with each step.
 - Uncommitted changes: none expected. `.scratch/` (outside git) holds probes only; the engine test draft is now `tests/v2/test_engine.py`.
 - In progress: step 9, real runs and the wrap-up.
@@ -21,7 +21,9 @@ Every builder session keeps this file current: update "Now" and the round checkl
      - **Done:** `response/logger.py`: one JSON line per question in `logs/v2_questions.jsonl` (tests write to a temporary folder).
   7. **`bot.answer`. Done.** Rules, then thread requests (`sql`, reformat) from memory, then router (with the pending clarifying question), then `_ask_engine()` (one retry with the error or the failed checks fed back, `verified_id` dropped, no retry after a limit), then present, sentence, compose, thread state, and last answer. Every reply goes through `_Stages.finish()`, which writes the console line and the question log.
   8. **Parser and `slack_app`. Done.** `parse_event` marks a channel thread reply without any mention as `unmentioned`, and drops channel `message` events that mention anyone (the bot's own mentions arrive as `app_mention`; DMs never do, per Slack's docs). `handle_event` answers an unmentioned reply only when `thread_state.REPLIED` says the bot replied in that thread; when it doesn't know, `_read_thread` asks `conversations.replies` once, remembers yes or no, and rebuilds the state. A chart goes out as one `files_upload_v2` with the reply text as `initial_comment`, and the working message is deleted. Posts carry `unfurl_links=False` and `unfurl_media=False` (`chat.update` has no such arguments). If Slack refuses an answer's metadata, it's sent again without.
-  9. **Wrap-up:** up to 12 real `answer()` calls on practice questions; the before and after replies (round 2's are below); `BUILD_NOTES.md` round 3; report.
+  9. **Wrap-up (in progress):**
+     - Batch 1 of the real runs is done (5 calls). It led to four fixes: the router gives a rewritten follow-up the id of the verified question it reads exactly like (`verified.match`); `pretty_sql` leaves multi-line SQL alone; the sentence prompt no longer gets the definition (it was restating it); recorded SQL is trimmed.
+     - Next: batch 2 (questions 9, 5, 7, and 10), then up to 3 re-checks; then `BUILD_NOTES.md` round 3 (with the before and after replies; round 2's are below) and the report.
 
 ## Round 3 checklist
 - 1, design: verified questions (15 or more, each checked against the database). **Done**: `bbd7d1b` (19 pairs, 19 of 19 match, offline rule and safety tests) and `a53e98b`. They're wired into the engine (direct path and prompt examples). The router sets `verified_id`; `bot.answer` passes it on in step 7.

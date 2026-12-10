@@ -51,7 +51,6 @@ def test_the_model_gets_the_question_the_terms_and_the_formatted_values():
     assert json.loads(user["content"]) == {
         "question": CHURN.question,
         "measure": "monthly churn rate for paid plans",
-        "definition": METRICS["churn_rate"].definition,
         "period": "April 2026",
         "filters": ["paid plans"],
         "result": {
@@ -142,3 +141,11 @@ def test_the_default_call_is_short_and_plain_text(monkeypatch):
     assert (opening.text, opening.tokens) == (GOOD, 300)
     assert calls[0]["max_tokens"] == sentence.MAX_TOKENS and calls[0]["temperature"] == 0
     assert "response_format" not in calls[0]
+
+
+def test_a_number_from_the_definition_is_allowed_though_the_definition_is_not_sent():
+    trials = Decision("answer", "What is the trial conversion rate?", label="trial conversion rate", definition=METRICS["trial_conversion_rate"].definition, unit="percent")
+    shown = present(EngineResult("dataframe", pd.DataFrame({"trial_conversion_rate": [0.53316]}), None), trials)
+    llm = FakeLLM("The trial conversion rate is 53.32% of finished 14-day trials.")
+    assert sentence.write(trials.question, trials, shown, complete=llm).written_by == "llm"
+    assert "definition" not in json.loads(llm.messages[1]["content"])

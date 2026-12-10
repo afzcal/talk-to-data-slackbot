@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from slackbot.v2 import env, llm
-from slackbot.v2.analysis_engine.verified import by_id, load_verified
+from slackbot.v2.analysis_engine.verified import by_id, load_verified, match
 from slackbot.v2.orchestration.thread_state import ThreadState
 
 logger = logging.getLogger(__name__)
@@ -322,10 +322,15 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
         return Decision("reformat", question, layout=layout if layout in LAYOUTS else "any", tokens=tokens)
     metric = _text(data, "metric")
     listed = METRICS.get(metric)
+    standalone = _text(data, "question") or question
     verified_id = _text(data, "verified_id")
+    if not by_id(verified_id):
+        # The model sometimes leaves the id out for a follow-up it rewrote word for word into a checked question.
+        same_words = match(standalone)
+        verified_id = same_words.id if same_words else ""
     return Decision(
         "answer",
-        _text(data, "question") or question,
+        standalone,
         metric=metric,
         label=listed.label if listed else _text(data, "label") or metric.replace("_", " "),
         definition=listed.definition if listed else _text(data, "definition"),
@@ -337,7 +342,7 @@ def _decision(data: dict, question: str, tokens: int) -> Decision:
         shape=data.get("shape") if data.get("shape") in SHAPES else "number",
         chart_title=_text(data, "chart_title"),
         y_label=_text(data, "y_label"),
-        verified_id=verified_id if by_id(verified_id) else "",
+        verified_id=verified_id,
         tokens=tokens,
     )
 

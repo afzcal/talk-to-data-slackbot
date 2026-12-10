@@ -282,7 +282,7 @@ def test_string_response():
 
 def test_dataframe_response():
     frame = pd.DataFrame({"method": ["card", "paypal"], "revenue": [100.0, 50.0]})
-    result = engine.to_result(DataFrameResponse(frame, "code"), ["SELECT a", "SELECT b"])
+    result = engine.to_result(DataFrameResponse(frame, "code"), ["\nSELECT a\n", "SELECT b"])
     assert result.kind == "dataframe"
     assert result.value.equals(frame)
     assert result.sql == "SELECT a;\n\nSELECT b"

@@ -48,7 +48,8 @@ users"), and say what a count counts. Use no number that isn't in the input; do 
 - For a "which" question, name the answer first, then its value.
 - When the result has several rows, say what they show and name the highest row or the overall pattern; don't \
 list every row, because they follow your sentence.
-- When there's a "note", don't repeat it; it follows your sentence too.
+- Don't define or explain the measure, and don't repeat the "note": the definition and the note follow your \
+sentence.
 - Plain words only: no code-style names such as churn_rate, no column names, no SQL, no markdown, no links.
 - At most 45 words.
 
@@ -110,7 +111,6 @@ def _facts(question: str, decision: Decision, shown: Shown) -> dict:
     facts = {
         "question": question,
         "measure": decision.label,
-        "definition": decision.definition,
         "period": decision.period,
         "filters": list(decision.filters),
         "result": result | shown.highlights(),
@@ -186,7 +186,7 @@ def write(
         else:
             text, tokens = complete(messages)
         text = " ".join(strip_links(text or "").strip().strip('"').split())
-        why = problem(text, given)
+        why = problem(text, f"{given} {decision.definition}")
         if why is None:
             return Opening(text, tokens)
         logger.warning("Dropped the model's opening sentence: %s.", why)

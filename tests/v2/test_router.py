@@ -53,6 +53,7 @@ def test_an_answer_carries_the_settled_terms():
         filters=("paid plans",),
         unit="percent",
         shape="number",
+        verified_id="churn_rate_2026_05",
     )
     state = decision.state()
     assert (state.metric, state.definition, state.period) == ("churn_rate", router.METRICS["churn_rate"].definition, "May 2026")
@@ -172,6 +173,13 @@ def test_a_question_matching_a_verified_one_carries_its_id():
     assert decision.verified_id == "signups_2024"
     assert route("q", complete=FakeLLM({"action": "answer", "verified_id": "made_up"})).verified_id == ""
     assert "- signups_2024: How many users signed up in 2024?" in router.SYSTEM_PROMPT
+
+
+def test_a_rewritten_follow_up_that_reads_exactly_like_a_verified_question_gets_its_id():
+    llm = FakeLLM({"action": "answer", "question": "What was the monthly churn rate for paid plans in May 2026?", "metric": "churn_rate"})
+    assert route("And in May?", APRIL, complete=llm).verified_id == "churn_rate_2026_05"
+    asked = FakeLLM({"action": "answer", "metric": "signups"})
+    assert route("how many users signed up in 2024", complete=asked).verified_id == "signups_2024"
 
 
 def test_the_bots_pending_clarifying_question_goes_into_the_prompt():

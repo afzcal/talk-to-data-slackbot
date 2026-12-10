@@ -217,7 +217,8 @@ def test_a_long_select_list_is_shown_one_column_per_line():
         "GROUP BY 1",
         "ORDER BY 1",
     ]
-    assert bot.pretty_sql("SELECT a FROM t;\n\nSELECT b FROM u") == "SELECT a\nFROM t;\n\nSELECT b\nFROM u"
+    written_in_lines = "SELECT a,\n       b\nFROM t\nWHERE a > 1"
+    assert bot.pretty_sql(f"\n{written_in_lines}\n") == written_in_lines
 
 
 def test_sql_after_a_restart_comes_from_the_thread_state_and_without_an_answer_says_so(monkeypatch):

@@ -89,8 +89,11 @@ def pretty_sql(sql: str) -> str:
     """Lay a query out for reading: one clause and one selected column per line, outside brackets only.
 
     Only whitespace changes, so a WHERE inside ``FILTER (...)`` stays where it is.
+    A query that already comes in lines is left as written.
     """
     text, out, depth, i = sql.strip(), [], 0, 0
+    if "\n" in text:
+        return text
     while i < len(text):
         char = text[i]
         depth += (char == "(") - (char == ")")

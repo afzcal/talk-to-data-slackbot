@@ -7,6 +7,7 @@ from slackbot.v2.analysis_engine.verified import (
     by_id,
     examples_for,
     load_verified,
+    match,
     mismatches,
 )
 
@@ -55,3 +56,10 @@ def test_ratios_match_to_four_decimals():
     expected = [{"churn_rate": 0.040185, "churned_subscriptions": 322}]
     assert mismatches(pd.DataFrame({"churn_rate": [322 / 8013], "churned_subscriptions": [322]}), expected) == []
     assert mismatches(pd.DataFrame({"churn_rate": [0.0410], "churned_subscriptions": [322]}), expected)
+
+
+def test_a_question_worded_exactly_like_a_verified_one_matches_it():
+    assert match("what was the monthly churn rate for paid plans in May 2026").id == "churn_rate_2026_05"
+    assert match("  How many users signed up in 2024?? ").id == "signups_2024"
+    assert match("What was the monthly churn rate for paid plans in March 2026?") is None
+    assert match("") is None

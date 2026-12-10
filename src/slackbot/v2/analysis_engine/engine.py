@@ -206,7 +206,7 @@ def to_result(response: Any, sql: list[str]) -> EngineResult:
     -------
     EngineResult
     """
-    joined = ";\n\n".join(sql) or None
+    joined = ";\n\n".join(query.strip() for query in sql) or None
     kind = response.type
     if kind == "error":
         return EngineResult("error", None, joined, error=_scrub(short_error(response.error)))

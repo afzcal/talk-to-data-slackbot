@@ -9,6 +9,7 @@ check every pair against the database:
 
 import functools
 import math
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +53,16 @@ def load_verified() -> tuple[VerifiedQuestion, ...]:
 def by_id(verified_id: str | None) -> VerifiedQuestion | None:
     """Return the verified question with this id, or None."""
     return next((v for v in load_verified() if v.id == verified_id), None)
+
+
+def _words(question: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", question.lower()))
+
+
+def match(question: str) -> VerifiedQuestion | None:
+    """Return the verified question with the same words as ``question`` (case and punctuation aside), or None."""
+    words = _words(question)
+    return next((v for v in load_verified() if words and _words(v.question) == words), None)
 
 
 def examples_for(metric: str, limit: int = 2) -> list[VerifiedQuestion]:
