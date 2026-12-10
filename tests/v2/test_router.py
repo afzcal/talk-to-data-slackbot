@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from slackbot.v2.orchestration import router
 from slackbot.v2.orchestration.router import Decision, route
 from slackbot.v2.orchestration.thread_state import ThreadState
 
@@ -146,3 +147,23 @@ def test_the_default_llm_call_asks_for_json_at_temperature_zero(monkeypatch):
     assert calls[0]["response_format"] == {"type": "json_object"}
     assert calls[0]["temperature"] == 0
 
+
+
+def test_warm_up_makes_one_tiny_llm_call_to_open_the_connection(monkeypatch):
+    import litellm
+
+    calls = []
+    monkeypatch.setattr(litellm, "completion", lambda **kwargs: calls.append(kwargs))
+    router.warm_up()
+    assert len(calls) == 1 and calls[0]["max_tokens"] == 1
+
+
+def test_a_failed_warm_up_call_is_only_logged(monkeypatch, caplog):
+    import litellm
+
+    def down(**kwargs):
+        raise ConnectionError("no network")
+
+    monkeypatch.setattr(litellm, "completion", down)
+    router.warm_up()
+    assert "ConnectionError" in caplog.text

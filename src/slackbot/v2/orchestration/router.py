@@ -148,9 +148,24 @@ def _complete(messages: list[dict]) -> str:
 
 
 def warm_up() -> None:
-    """Import LiteLLM now, so the first question doesn't pay for it."""
+    """Import LiteLLM and open the connection to the model with a one-token call.
+
+    The first real call otherwise pays about 0.3 seconds for client setup
+    and the TLS handshake. A failure here is only logged.
+    """
+    env.load()
     env.library_defaults()
-    import litellm  # noqa: F401
+    import litellm
+
+    try:
+        litellm.completion(
+            model=env.llm_model(),
+            messages=[{"role": "user", "content": "Reply with OK."}],
+            max_tokens=1,
+            timeout=TIMEOUT_SECONDS,
+        )
+    except Exception as exc:  # noqa: BLE001 - startup goes on; the first question just pays the setup
+        logger.warning("Router warm-up call failed: %s", type(exc).__name__)
 
 
 def _text(data: dict, key: str) -> str:
