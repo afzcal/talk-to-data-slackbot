@@ -147,9 +147,19 @@ class _RecordingAgent(Agent):
         return super()._execute_sql_query(query)
 
     def _run(self, code: str):
+        """Check and run the code; a single value that is None or NaN comes back as an empty answer.
+
+        PandasAI's parser rejects such a value (``InvalidOutputValueMismatch``), which would
+        turn a query that found nothing into an error.
+        """
         self.sql_queries = []
         check_code(code)
-        return self._response_parser.parse(self.execute_code(code), code)
+        result = self.execute_code(code)
+        if isinstance(result, dict) and result.get("type") != "plot":
+            value = result.get("value")
+            if not isinstance(value, (pd.DataFrame, pd.Series)) and is_empty(value):
+                return StringResponse("", code)
+        return self._response_parser.parse(result, code)
 
     def ask(self, query: str, output_type: str | None = None):
         """Like ``Agent.chat``, with exactly one more attempt after an error, an empty answer, or a rate whose

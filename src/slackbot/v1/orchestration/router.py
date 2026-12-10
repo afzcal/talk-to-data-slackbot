@@ -12,6 +12,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from functools import cache
 from typing import Literal
 
@@ -72,6 +73,14 @@ REFUSE_TEXT = (
     "and trials."
 )
 MAX_PREVIOUS_REPLY = 300
+# The first day in each table (read-only check, 2026-12-10); a period that ends before it has no data there.
+DATA_STARTS = {
+    "users": date(2022, 1, 1),
+    "subscriptions": date(2022, 1, 11),
+    "payments": date(2022, 1, 12),
+    "sessions": date(2022, 1, 12),
+    "trials": date(2026, 8, 1),
+}
 
 ROUTER_PROMPT = """You are the router for Beam's data Slackbot. Beam is a streaming app. Its data runs from 2022-01-01 to 2026-09-24; treat 2026-09-24 as today. The latest complete month is August 2026.
 
@@ -89,6 +98,7 @@ Decide what to do with the new message. Reply with a JSON object with these keys
 - "unit": "percent" for shares and rates (churn, conversion, share of users); "usd" for money; "minutes" for durations; "count" for counts; otherwise "none".
 - "assumed_period": only when the message names no period at all, the period you chose; otherwise "".
 - "title": for a chart, a short title with its period; otherwise "".
+- "period_end": when the message names a period, the day after it ends, as YYYY-MM-DD (2023 is 2024-01-01, Q1 2025 is 2025-04-01, May 2025 is 2025-06-01); otherwise "".
 Leave out keys that would be empty or false.
 
 Rules:
@@ -123,6 +133,8 @@ class Decision:
         The period the router chose when the question gave none, to say so in the reply.
     title : str
         A chart title.
+    period_end : str
+        The day after the period asked about ends, as YYYY-MM-DD, or "".
     follow_up : bool
         Whether the question builds on the thread's previous turn.
     remember : bool
@@ -138,6 +150,7 @@ class Decision:
     unit: Unit = "none"
     assumed_period: str = ""
     title: str = ""
+    period_end: str = ""
     follow_up: bool = False
     remember: bool = True
 
@@ -228,8 +241,38 @@ def _parse(raw: str, question: str) -> Decision:
         unit=data.get("unit") if data.get("unit") in UNITS else "none",
         assumed_period=_assumed_period(data.get("assumed_period"), question),
         title=str(data.get("title") or "").strip(),
+        period_end=_iso_date(data.get("period_end")),
         follow_up=data.get("follow_up") is True,
     )
+
+
+def _iso_date(value) -> str:
+    try:
+        return date.fromisoformat(str(value)).isoformat()
+    except ValueError:
+        return ""
+
+
+def before_data(decision: Decision) -> str | None:
+    """Say when the data starts if the period asked about ends before a needed table's first day, else None.
+
+    Parameters
+    ----------
+    decision : Decision
+
+    Returns
+    -------
+    str | None
+        For example "Trials data starts in August 2026."
+    """
+    if not decision.period_end:
+        return None
+    end = date.fromisoformat(decision.period_end)
+    missing = [table for table in decision.tables if table in DATA_STARTS and end <= DATA_STARTS[table]]
+    if not missing:
+        return None
+    table = max(missing, key=DATA_STARTS.get)
+    return f"{table.capitalize()} data starts in {DATA_STARTS[table]:%B %Y}."
 
 
 def route(question: str, previous: Turn | None = None) -> Decision:

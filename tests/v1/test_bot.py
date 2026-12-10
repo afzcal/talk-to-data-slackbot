@@ -337,3 +337,21 @@ def test_a_failure_while_reshaping_still_gets_an_error_reply(monkeypatch, routes
     monkeypatch.setattr(bot, "format_reply", broken_format)
     reply = bot.answer("show it as a chart", thread_id="C1:1.0")
     assert (reply["text"], reply["route"]) == (ERROR_TEXT, "error")
+
+
+def test_a_period_before_the_data_starts_says_when_it_starts_without_the_engine(monkeypatch, routes):
+    monkeypatch.setattr(engine, "run", no_engine)
+    routes(Decision("answer", "How many trials started in 2024?", tables=["trials"], output="number", unit="count",
+                    period_end="2025-01-01"))
+    reply = bot.answer("How many trials started in 2024?")
+    assert (reply["text"], reply["route"]) == ("Trials data starts in August 2026.", "answer")
+
+
+def test_a_period_inside_the_data_goes_to_the_engine(monkeypatch, routes):
+    calls = []
+    monkeypatch.setattr(engine, "run", lambda *a, **k: calls.append(a) or EngineResult("number", 893, "SELECT 1"))
+    monkeypatch.setattr(formatter, "write", lambda *a, **k: formatter.Wording("{value} trials.", "Trials."))
+    routes(Decision("answer", "How many trials started in August 2026?", tables=["trials"], output="number",
+                    unit="count", period_end="2026-09-01"))
+    bot.answer("How many trials started in August 2026?")
+    assert len(calls) == 1

@@ -309,3 +309,15 @@ def test_a_rate_of_100_percent_in_every_row_uses_the_one_retry_with_a_hint(local
     assert len(llm.prompts) == 2
     assert "same rows" in llm.prompts[1]
     assert "generate_series" in llm.prompts[1]
+
+
+NO_VALUE = 'df = execute_sql_query("SELECT COUNT(*) AS n FROM users WHERE 1 = 0")\nresult = {"type": "number", "value": None}'
+
+
+def test_a_query_that_finds_nothing_twice_comes_back_empty_not_as_an_error(local_users):
+    llm = local_users(NO_VALUE, NO_VALUE)
+    result = engine.run("What was the rate?", ["users"])
+    assert result.kind != "error"
+    assert engine.is_empty(result.value)
+    assert len(llm.prompts) == 2
+    assert "came back empty" in llm.prompts[1]

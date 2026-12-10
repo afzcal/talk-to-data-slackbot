@@ -1,7 +1,7 @@
 """Output Checks: catch an error, an empty answer, or user-level rows before a reply goes out.
 
 The engine already retried once (after an error or an empty answer), so here a failure
-is said plainly. Every answer must state its definition and period; when the writer
+is said plainly, and a query that really found nothing says "None found". Every answer must state its definition and period; when the writer
 couldn't give one, ``fallback_definition`` reads the period from the SQL.
 """
 
@@ -19,10 +19,7 @@ ERROR_TEXT = (
     "Sorry, I couldn't answer that. Try rewording the question, for example with the measure and the month, "
     "like \"What was our revenue in August 2026?\""
 )
-EMPTY_TEXT = (
-    "I didn't find any data for that. The data runs from January 2022 to September 24, 2026; "
-    "try another period or a broader question."
-)
+EMPTY_TEXT = "None found. The data runs from January 2022 to September 24, 2026."
 ID_COLUMN = re.compile(r"(^|_)id$", re.IGNORECASE)
 SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS", re.IGNORECASE)
 SECRET_SETTINGS = ("DB_USER", "DB_HOST")
@@ -53,7 +50,7 @@ def check(result: EngineResult) -> Problem | None:
     if result.kind == "error":
         return Problem("error", ERROR_TEXT)
     if result.kind != "chart" and is_empty(result.value):
-        return Problem("error", EMPTY_TEXT)
+        return Problem("answer", EMPTY_TEXT)
     if result.kind == "dataframe" and any(ID_COLUMN.search(str(column)) for column in result.value.columns):
         return Problem("refuse", PERSONAL_TEXT)
     return None

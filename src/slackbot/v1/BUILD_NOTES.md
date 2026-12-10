@@ -283,3 +283,7 @@ The probe didn't show the setting's value. The router dropped the column request
    - PandasAI's code cleaner refuses `generate_series` directly in `FROM`: sqlglot reads it as a table with an empty name ("Query uses unauthorized table: ."). The first real run failed that way twice, so the notes give the subquery form, and a test checks that their example passes PandasAI's table check.
    - Output check: rows of a rate whose rate column is 1 (or 100) in every row, over two or more rows, mean the top and the bottom counted the same rows. That result uses the engine's one retry, with a hint that names the mistake.
    - The router no longer asks how to define a measure the semantic layer defines. "What was churn in March 2025?" had been asked back.
+
+2. **A period before a table's data starts, and a query that finds nothing.**
+   - The router now also returns `period_end`, the day after the period asked about. Before the engine runs, if that day is on or before the first day of a table the answer needs, the reply is "{Table} data starts in {month}." (for example "Trials data starts in August 2026."), with no LLM call to PandasAI. The first days come from a read-only check: users 2022-01-01, subscriptions 2022-01-11, payments and sessions 2022-01-12, trials 2026-08-01.
+   - A single value of None or NaN no longer reaches PandasAI's parser, which raised `InvalidOutputValueMismatch` twice and ended as "Sorry, I couldn't answer that." It comes back as an empty answer: the one retry with the empty hint, then "None found." (route answer).
