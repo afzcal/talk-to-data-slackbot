@@ -1,0 +1,33 @@
+# What Beam's data doesn't cover, part of v2's semantic layer (docs/design_v2.md).
+# Rule checks refuse these before any LLM call and offer the nearest question the bot can answer.
+# patterns are case-insensitive regular expressions matched anywhere in the question.
+- topic: refunds
+  patterns:
+    - '\brefund'
+    - '\bchargebacks?\b'
+    - '\bmoney back\b'
+  reason: the payments table records charges only, and no refunds.
+  nearest: How much revenue did we collect in August 2026?
+- topic: ad spend
+  patterns:
+    - '\bad(vertising)? spend'
+    - '\bads\b'
+    - '\badvertis'
+    - '\bmarketing (spend|budget|costs?|campaigns?)\b'
+    - '\bcampaigns?\b'
+    - '\bcac\b'
+    - '\b(customer )?acquisition costs?\b'
+    - '\bcost per (acquisition|install|click|lead|signup)\b'
+    - '\b(cpa|cpc|cpm|roas)\b'
+  reason: there's no marketing or advertising data, so ad spend and acquisition costs aren't recorded.
+  nearest: How many users signed up in August 2026, by country?
+- topic: plan changes
+  patterns:
+    - '\bupgrad'
+    - '\bdowngrad'
+    - '\bswitch(ed|es|ing)? (plans?|from|to|between)\b'
+    - '\bplan (changes?|switch(es)?|migrations?)\b'
+    - '\bchang(e|ed|es|ing) (their |of )?plans?\b'
+    - '\bmoved? from (the )?(free|monthly|annual)\b'
+  reason: each user has a single subscription row, so moves between plans aren't recorded.
+  nearest: How many new paid subscriptions started in August 2026, by plan?
