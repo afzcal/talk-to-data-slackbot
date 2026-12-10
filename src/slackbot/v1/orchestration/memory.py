@@ -7,6 +7,7 @@ the oldest threads are dropped past a cap.
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -23,12 +24,18 @@ class Turn:
         answer, ask, refuse, or error.
     sql : str | None
         The SQL behind an answer, so a follow-up can keep its definition.
+    result, decision, wording
+        The engine result, router decision, and writer lines behind an answer, so
+        "show it as a table" can reshape it without running the question again.
     """
 
     question: str
     reply: str
     route: str
     sql: str | None = None
+    result: Any = None
+    decision: Any = None
+    wording: Any = None
 
 
 class ThreadMemory:

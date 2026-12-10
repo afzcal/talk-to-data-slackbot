@@ -37,3 +37,10 @@ def test_oldest_threads_are_forgotten_past_the_cap():
         memory.remember(thread, APRIL)
     assert memory.get("T1") is None
     assert memory.get("T3") == APRIL
+
+
+def test_a_turn_can_keep_the_answer_for_reshaping():
+    memory = ThreadMemory()
+    memory.remember("C1:1.0", Turn("q", "reply", "answer", "SELECT 1", result="result", decision="decision", wording="wording"))
+    turn = memory.get("C1:1.0")
+    assert (turn.result, turn.decision, turn.wording) == ("result", "decision", "wording")
