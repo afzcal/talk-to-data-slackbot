@@ -276,24 +276,24 @@ _Data through 24 September 2026. Source: verified query. Reply_ `sql` _to see th
 
 ## After round 3: verified-match fix (2026-12-10)
 
-One fix after the owner's testing, built by Claude Fable 5.2 from `WORKLOG.md`.
+One fix after the owner's testing, and a follow-up to it the same day, both built by Claude Fable 5.2 from `WORKLOG.md`.
 
 ### The bug and the fix
 
 A question asking for a single total was answered with a verified query that breaks the same measure down by a category, and the reply said "Source: verified query". The router trusted the `verified_id` its model named and never checked it. The strict matcher, `verified.match` (the same words as a verified question, case and punctuation aside), ran only when the model named nothing. The prompt's rule to match only the same measure, filters, grouping, and period wasn't enough.
 
-- **`orchestration/router.py`:** `checked = match(standalone)`, so the strict matcher decides alone. The list of verified questions and the `verified_id` key are out of the router's prompt (8,280 characters before, 6,559 after), along with the two imports and the one key in `_action` that only served them. This replaces choice 3 of round 3.
+- **`orchestration/router.py`:** `checked = match(standalone)`, so the strict matcher decides alone (the follow-up below made it `match(question) or match(standalone)`). The list of verified questions and the `verified_id` key are out of the router's prompt (8,280 characters before, 6,559 after), along with the two imports and the one key in `_action` that only served them. This replaces choice 3 of round 3.
 - **Tests, written first** (`tests/v2/test_router.py`, `tests/v2/test_bot.py`), offline, with a stand-in router reply:
   - A near miss gets no verified id even when the router names one: "How many users signed up in 2025?" with a reply naming `signups_by_country_2025` ("How many users signed up in each market in 2025?"). One test checks the router's decision, another the engine request that `bot.answer` sends.
   - The exact wording of a verified question still matches, whatever its case and punctuation.
   - A follow-up that the router rewrites word for word into a verified question still matches.
   - The prompt neither lists the verified questions nor asks for an id.
-- Before the fix, the two near-miss tests and the prompt test failed; the other two passed, because the old code already handled them. `pytest -q` now runs 435 tests (426 in `tests/v2/`).
+- Before the fix, the two near-miss tests and the prompt test failed; the other two passed, because the old code already handled them. `pytest -q` then ran 435 tests (426 in `tests/v2/`).
 - Nothing else changed: no verified question was added, removed, or edited, and there's no similarity scoring, new field, or new check.
 
 ### Real runs: 4 `answer()` calls
 
-Two fresh processes, each warmed up first (6.8 and 6.2 seconds). The outputs are in `.scratch/real_run_fix_q1.txt` and `.scratch/real_run_fix_q2_q4.txt`, and `logs/v2_questions.jsonl` holds exactly these four.
+Two fresh processes, each warmed up first (6.8 and 6.2 seconds). The outputs are in `.scratch/real_run_fix_q1.txt` and `.scratch/real_run_fix_q2_q4.txt`. `logs/v2_questions.jsonl` holds these four, then the follow-up's one call.
 
 | # | Question | Source | Reply's first line | Seconds |
 |---|---|---|---|---|
@@ -304,10 +304,15 @@ Two fresh processes, each warmed up first (6.8 and 6.2 seconds). The outputs are
 
 Call 1 is the bug's case. It came back as one total, and 10,388 is the sum of the four markets in the verified breakdown. A router call took 1.1 to 1.6 seconds and used 1,623 to 1,675 tokens, prompt and reply together. In round 3 it took 1.4 to 2.7 seconds, with a prompt of about 2,000 tokens.
 
+### Follow-up: the message as typed is matched first
+
+Call 2 missed its verified query. The question was worded exactly like the verified one, but the router model rewrote it as "What is the revenue by plan for 2025?" and named no metric or period. The strict matcher read only the rewritten question, so it saw other words. PandasAI then returned revenue by month and plan. Its numbers were right (each of the ten months shown adds up to that month's verified revenue), but the result had 24 rows where the question asked for 2, and the reply had no definition or period line. The fix had been kept as small as asked, so this was reported with a one-line proposal, and the owner approved it.
+
+- **`orchestration/router.py`:** `checked = match(question) or match(standalone)`. The message as typed is tried first, then the router's rewrite, so a follow-up rewritten word for word still matches. Nothing else changed.
+- **Test, written first** (`tests/v2/test_router.py`): the exact wording of a verified question matches even when the stand-in router reply rephrases it, as call 2's did. Before the change it failed with no verified id, no metric, and no period, the same as call 2's log. `pytest -q` now runs 436 tests (427 in `tests/v2/`).
+- **One real `answer()` call,** in a fresh process after a 7.1-second warm-up (`.scratch/real_run_followup_q2.txt`): "How much revenue did each plan bring in during 2025?" came from the verified query in 2.86 seconds. The reply: "Revenue by plan for the year 2025 shows the Monthly plan with the highest revenue of \$487,440 and the Annual plan with \$205,500.", then the two plans as a table, the definition and period line, and "Source: verified query". The router rewrote the question again, this time as "What is the revenue by plan for the year 2025?", and the typed message matched anyway.
+
 ### Still open
 
-- **Call 2 missed its verified query.** The question was worded exactly like the verified one, but the router model rewrote it as "What is the revenue by plan for 2025?" and named no metric or period. The strict matcher reads the rewritten question, so it saw other words. PandasAI then returned revenue by month and plan. Its numbers are right (each of the ten months shown adds up to that month's verified revenue), but the result has 24 rows where the question asked for 2, and the reply has no definition or period line.
-  - Not fixed here: the fix was to stay this small, and anything more was to be reported, not built.
-  - The smallest fix would be to try the message as typed before the rewrite, `checked = match(question) or match(standalone)`, with a test whose stand-in reply rewrites the question.
-  - Replayed offline against a stand-in of call 2's reply (`.scratch/check_proposed_typed_match.py`), that one line gives `revenue_by_plan_2025` with its metric and period, and leaves the three tested cases as they are. It hasn't run for real: the 4 calls were used.
+- **The router can still hand over a rewrite with no metric or period,** as in call 2. A question worded like a verified one no longer depends on that. For any other question, the reply then has no definition or period line, and PandasAI gets no verified examples. Not looked into.
 - **Paraphrases now go to PandasAI.** "Plot monthly revenue for 2025." (practice question 9) got its verified query in round 3 through the model's id. Its words differ from "What was our revenue in each month of 2025?", so it now gets AI-written SQL. The same holds for a follow-up the router words differently from a verified question, which is more likely now that the router no longer sees the verified wording. Neither was run for real.
