@@ -1,0 +1,33 @@
+# Beam semantic layer, PandasAI v3 schema format (name, description, source, columns).
+# No connection block: each version adds the connection from its environment.
+# Built from Module 02's sessions.yaml.
+name: sessions
+description: >-
+  One row per user session in the Beam app: about 4.3 million sessions from 29,568 users, from 2022-01-12 to
+  2026-09-26. This is the table for activity questions (active users, engagement, time spent). It's large, so filter
+  by date before aggregating.
+  Active users in a period: distinct user_id with at least one session in it. Over a calendar month that is monthly
+  active users (MAU); over a day, daily active users (DAU).
+  The other tables end on 2026-09-24; 273 sessions fall on 2026-09-25 and 2026-09-26, so leave those two dates out
+  of any comparison with other tables. The latest complete month is August 2026.
+source:
+  type: postgres
+  table: sessions
+columns:
+  - name: session_id
+    type: integer
+    description: Unique id of the session.
+  - name: user_id
+    type: integer
+    description: The user who had the session; links to users.user_id. No session falls before the user's signup date.
+  - name: session_date
+    type: datetime
+    description: >-
+      The day of the session, stored as a timestamp but always at midnight. Bound a month with >= its 1st and < the
+      1st of the next month.
+  - name: duration_minutes
+    type: integer
+    description: Length of the session in minutes, from 1 to 157, median 7.
+  - name: activity_type
+    type: string
+    description: 'The main thing the user did: browse (about 60% of sessions), listen (30%), or read (10%).'

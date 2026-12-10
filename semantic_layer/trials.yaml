@@ -1,0 +1,41 @@
+# Beam semantic layer, PandasAI v3 schema format (name, description, source, columns).
+# No connection block: each version adds the connection from its environment.
+# Built from Module 02's trials.yaml.
+name: trials
+description: >-
+  One row per 14-day full-access trial, and at most one trial per user. Trials launched on 2026-08-01, and every
+  trial started on the same day its user signed up, so trials are for new signups only. A trial auto-converts to a
+  paid subscription at ends_at unless the user cancels first. On 2026-09-24, the last day in the data, 418 trials
+  were still open: their outcome is empty, and they are not failures.
+  Trial conversion rate: of the trials whose 14 days are over (ends_at on or before 2026-09-24), the share with
+  outcome converted. Count a trial only once its 14 days are over, since cancellations are recorded the day they
+  happen but conversions only on day 14. For periods with few or no finished trials, say there's no rate yet.
+source:
+  type: postgres
+  table: trials
+columns:
+  - name: trial_id
+    type: integer
+    description: Unique id of the trial.
+  - name: user_id
+    type: integer
+    description: The user who took the trial; links to users.user_id. Unique in this table.
+  - name: started_at
+    type: datetime
+    description: When the trial started, the same day the user signed up. Ranges from 2026-08-01 to 2026-09-24.
+  - name: ends_at
+    type: datetime
+    description: >-
+      When the trial ends, exactly 14 days after started_at. A converted trial's paid subscription starts at this
+      exact time. Values after 2026-09-24 belong to trials still open, or canceled early with a free subscription
+      scheduled to start then.
+  - name: outcome
+    type: string
+    description: >-
+      converted (became a paid subscription) or canceled (canceled before ends_at and moved to the free plan). Empty
+      while the trial is still open; never count empty outcomes as failures.
+  - name: outcome_at
+    type: datetime
+    description: >-
+      When the outcome happened. For converted trials it equals ends_at; for canceled trials it is before ends_at.
+      Empty while the trial is open.

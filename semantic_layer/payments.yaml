@@ -1,0 +1,37 @@
+# Beam semantic layer, PandasAI v3 schema format (name, description, source, columns).
+# No connection block: each version adds the connection from its environment.
+# Built from Module 02's payments.yaml.
+name: payments
+description: >-
+  One row per payment charged to a paid subscription, many per subscription (one per billing period), from
+  2022-01-12 through 2026-09-24. Free subscriptions have no payments. Every payment falls between its subscription's
+  start_date and end_date.
+  Revenue means cash collected: the sum of amount_usd for payments whose payment_date falls in the period. Annual
+  payments count in full in the month they were paid, not spread over the year.
+  The data runs through 2026-09-24, so 2026 is a partial year and September 2026 a partial month; say so when they
+  appear next to full periods. The latest complete month is August 2026.
+  payment_date is a timestamp, so bound a period with >= its first day and < the first day of the next period, and
+  group by month with DATE_TRUNC('month', payment_date).
+  To get a payment's user or plan, join through subscriptions on subscription_id.
+source:
+  type: postgres
+  table: payments
+columns:
+  - name: payment_id
+    type: integer
+    description: Unique id of the payment.
+  - name: subscription_id
+    type: integer
+    description: The subscription the payment belongs to; links to subscriptions.subscription_id.
+  - name: payment_date
+    type: datetime
+    description: When the payment was taken. Some values carry a midnight time and others a real time, so compare on dates.
+  - name: amount_usd
+    type: float
+    description: >-
+      Amount charged, in US dollars. Only three values: 10 (monthly plan up to 2026-02-28), 12 (monthly plan from
+      2026-03-01, after the price rise), and 100 (annual plan). A jump in monthly revenue from March 2026 is mostly the
+      price change, not more payments.
+  - name: method
+    type: string
+    description: 'How the user paid: card, paypal, apple_pay, or google_pay.'

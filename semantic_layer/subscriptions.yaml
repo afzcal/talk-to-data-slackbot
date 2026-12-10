@@ -1,0 +1,53 @@
+# Beam semantic layer, PandasAI v3 schema format (name, description, source, columns).
+# No connection block: each version adds the connection from its environment.
+# Built from Module 02's subscriptions.yaml and Module 05 lesson 2's step-7 schema.
+name: subscriptions
+description: >-
+  One row per subscription, and one subscription per user (user_id is unique here).
+  Plans are free, monthly, or annual; only monthly and annual are paid.
+  The data runs through 2026-09-24, so treat that date as today; the latest complete month is August 2026.
+  Churn is always read from end_date, never from status.
+  Default monthly churn rate (churn_rate): paid subscriptions whose end_date falls in the month, divided by paid
+  subscriptions active at any point in the month (start_date before the 1st of the next month, and end_date empty
+  or on or after the 1st of the month). Churn of the starting base (churn_rate_month_start), only when the question
+  asks about subscriptions active at the start of the month: count only paid subscriptions with start_date before
+  the 1st, in both the numerator and the denominator.
+  start_date and end_date are timestamps with a time of day, so bound a month with >= its 1st and < the 1st of the
+  next month, never <= its last day (that drops everything after midnight on the last day).
+  Use the same definition for every month, including in follow-up questions.
+  Active paid subscriptions in a period: paid, start_date before the period ends, and end_date empty or on or after
+  the period starts. New paid subscriptions: paid, start_date within the period (leave out starts after 2026-09-24).
+source:
+  type: postgres
+  table: subscriptions
+columns:
+  - name: subscription_id
+    type: integer
+    description: Unique id of the subscription.
+  - name: user_id
+    type: integer
+    description: >-
+      The subscriber; links to users.user_id. Unique in this table. 418 users have no subscription row: exactly the
+      users whose trial was still open on 2026-09-24.
+  - name: plan
+    type: string
+    description: >-
+      free, monthly, or annual. Paid plans are monthly and annual. Free subscriptions never end and have no end_date,
+      so leave them out of churn and retention. The monthly price rose from 10 to 12 USD in March 2026.
+  - name: start_date
+    type: datetime
+    description: >-
+      When the subscription started. Compare on dates. 1,549 subscriptions start after 2026-09-24: these are scheduled
+      starts, so leave them out of counts of what has happened.
+  - name: end_date
+    type: datetime
+    description: >-
+      When the subscription ended or is scheduled to end; empty means no end date (active, or free). Read churn from
+      this column. A date after 2026-09-24 is a scheduled cancellation, still active today. It holds a time of day:
+      for a month, use end_date < the 1st of the next month, not <= the last day.
+  - name: status
+    type: string
+    description: >-
+      Label only: active, expired, or canceled. Ended subscriptions were labeled expired up to July 2026 and canceled
+      from August 2026, and scheduled cancellations are already canceled. Never read churn or whether a subscription
+      is active from status; use end_date.
