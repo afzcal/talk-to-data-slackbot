@@ -1,14 +1,15 @@
 """Dates in replies: months and days written out, and the partial month at the end of the data.
 
-Beam's data ends on 24 September 2026, so August 2026 is the last complete
-month and September 2026 has 24 days. A monthly chart stops at the last
-complete month, and the reply says so.
+Beam's data runs from 1 January 2022 to 24 September 2026, so August 2026
+is the last complete month and September 2026 has 24 days. A monthly
+chart stops at the last complete month, and the reply says so.
 """
 
 import re
 
 import pandas as pd
 
+DATA_START = pd.Timestamp("2022-01-01")
 DATA_END = pd.Timestamp("2026-09-24")
 PARTIAL_MONTH = DATA_END.replace(day=1)
 LAST_COMPLETE_MONTH = PARTIAL_MONTH - pd.offsets.MonthBegin(1)

@@ -82,6 +82,18 @@ def test_the_sql_must_mention_the_start_of_the_period():
     assert "2026-04-01" in checks.feedback(outcome) and "2026-05-01" in checks.feedback(outcome)
 
 
+def test_the_period_check_reads_the_sqls_bounds_however_they_are_written():
+    # The review, 2026-12-10: correct SQL with EXTRACT(YEAR ...) failed the old substring test, and SQL with only
+    # the start bound passed it.
+    year = Decision("answer", "q", metric="signups", unit="count", period="2024", period_start="2024-01-01", period_end="2025-01-01")
+    extract = frame_result({"signups": [6014]}, sql="SELECT COUNT(*) AS signups FROM users WHERE EXTRACT(YEAR FROM signup_date) = 2024")
+    assert names(extract, year) == []
+    start_only = frame_result({"signups": [9000]}, sql="SELECT COUNT(*) AS signups FROM users WHERE signup_date >= '2024-01-01'")
+    outcome = checks.run(start_only, year)
+    assert [check.name for check in outcome if not check.ok] == ["period"]
+    assert "Bound it from '2024-01-01' and before '2025-01-01'" in checks.feedback(outcome)
+
+
 def test_the_period_check_is_skipped_without_bounds_or_sql():
     no_bounds = Decision("answer", "q", unit="percent", period="all users through 24 September 2026")
     assert names(frame_result({"share_of_users": [0.2]}, sql="SELECT 1 FROM users"), no_bounds) == []

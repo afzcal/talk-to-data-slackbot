@@ -15,6 +15,7 @@ import pandas as pd
 
 from slackbot.v2.analysis_engine.engine import EngineResult
 from slackbot.v2.orchestration.router import Decision
+from slackbot.v2.response import periods
 
 PERSONAL_COLUMN = re.compile(r"(^|_)ids?$|e_?mail|phone|password|address", re.IGNORECASE)
 RATIO_NAME = re.compile(r"rate|share|pct|percent|ratio|conversion", re.IGNORECASE)
@@ -103,7 +104,7 @@ def _rate_range(result: EngineResult, decision: Decision) -> Check:
 
 def _period(result: EngineResult, decision: Decision) -> Check:
     start = decision.period_start
-    ok = not start or not result.sql or start in result.sql
+    ok = not start or not result.sql or periods.covers(result.sql, start, decision.period_end)
     end = f" and before '{decision.period_end}'" if decision.period_end else ""
     detail = "" if ok else f"The SQL doesn't cover the period asked for. Bound it from '{start}'{end}."
     return Check("period", ok, detail)
