@@ -446,3 +446,8 @@ def test_a_period_that_reaches_the_data_is_answered():
     terms = {"metric": "signups", "period": "2021", "period_start": "2021-01-01", "period_end": "2022-01-01"}
     assert route("How many users signed up in 2021?", complete=_reply(**terms)).text == "Users data starts in January 2022."
     assert 'A period before a table\'s data starts is still "answer"' in " ".join(router.SYSTEM_PROMPT.split())
+
+
+def test_the_prompt_reads_a_per_user_total_for_a_period_without_asking():
+    prompt = " ".join(router.SYSTEM_PROMPT.split())
+    assert "A total per user for a period is what each user did in that period" in prompt
