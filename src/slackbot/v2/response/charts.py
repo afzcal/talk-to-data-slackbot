@@ -1,16 +1,16 @@
 """Charts for Slack replies, drawn with seaborn from the data the engine returns.
 
-A month column becomes a line with month names; categories become bars,
-sorted by value, horizontal when there are many. One series, one color,
-no legend; the title says what is plotted, the axes carry their units,
-and numbers get thousands separators.
+A date column becomes a line with month (or day) names; categories become
+bars, sorted by value, horizontal when there are many. The value axis
+always includes zero. One series, one color, no legend; the title says
+what is plotted, the axes carry their units, and numbers get thousands
+separators.
 """
 
 from slackbot.v2 import env
 
 env.library_defaults()
 
-import re
 import threading
 import uuid
 import warnings
@@ -22,6 +22,8 @@ import pandas as pd
 import seaborn as sns
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
+
+from slackbot.v2.response.dates import as_dates, is_month_starts
 
 CHART_DIR = Path(__file__).resolve().parents[4] / "exports" / "charts"
 SERIES = "#257de0"
@@ -41,7 +43,6 @@ RC = {
     "xtick.color": MUTED,
     "ytick.color": MUTED,
 }
-MONTH_TEXT = re.compile(r"^\d{4}-\d{2}(-\d{2})?([ T].*)?$")
 _lock = threading.Lock()
 
 
@@ -54,18 +55,6 @@ def _value_column(frame: pd.DataFrame) -> str | None:
     return numeric[0] if numeric else None
 
 
-def _months(column: pd.Series) -> pd.Series | None:
-    if pd.api.types.is_datetime64_any_dtype(column):
-        dates = column
-    elif column.dtype == object and column.astype(str).str.match(MONTH_TEXT).all():
-        dates = pd.to_datetime(column.astype(str))
-    else:
-        return None
-    if getattr(dates.dt, "tz", None) is not None:
-        dates = dates.dt.tz_localize(None)
-    return dates.reset_index(drop=True)
-
-
 def _formatter(unit: str, values: pd.Series, precise: bool = False) -> Callable[[float], str]:
     largest = values.abs().max()
     if unit == "usd":
@@ -76,15 +65,16 @@ def _formatter(unit: str, values: pd.Series, precise: bool = False) -> Callable[
     return (lambda v: f"{v:,.1f}") if largest < 10 else (lambda v: f"{v:,.0f}")
 
 
-def _month_labels(months: pd.Series, shown: list[int]) -> list[str]:
-    """Month names, with the year on a second line where it changes (one year: names only)."""
-    if months.dt.year.nunique() == 1:
-        return [months.iloc[i].strftime("%b") for i in shown]
+def _date_labels(dates: pd.Series, shown: list[int]) -> list[str]:
+    """Month names (or days, for a daily series), with the year on a second line where it changes."""
+    form = "%b" if is_month_starts(dates) else "%-d %b"
+    if dates.dt.year.nunique() == 1:
+        return [dates.iloc[i].strftime(form) for i in shown]
     labels, last_year = [], None
     for i in shown:
-        month = months.iloc[i]
-        labels.append(month.strftime("%b") if month.year == last_year else month.strftime("%b\n%Y"))
-        last_year = month.year
+        date = dates.iloc[i]
+        labels.append(date.strftime(form) if date.year == last_year else date.strftime(f"{form}\n%Y"))
+        last_year = date.year
     return labels
 
 
@@ -107,8 +97,14 @@ def _line(ax, months: pd.Series, values: pd.Series, fmt: Callable[[float], str],
     step = 1 if len(positions) <= 12 else 2 if len(positions) <= 24 else 3 if len(positions) <= 36 else 6
     shown = positions[::step]
     ax.set_xticks(shown)
-    ax.set_xticklabels(_month_labels(months, shown))
-    ax.set_xlabel(f"Month ({months.iloc[0].year})" if months.dt.year.nunique() == 1 else "Month")
+    ax.set_xticklabels(_date_labels(months, shown))
+    step_name = "Month" if is_month_starts(months) else "Day"
+    ax.set_xlabel(f"{step_name} ({months.iloc[0].year})" if months.dt.year.nunique() == 1 else step_name)
+    # The value axis always includes zero, so a small change doesn't look like a large one.
+    if values.min() >= 0:
+        ax.set_ylim(bottom=0, top=values.max() * 1.12 or 1)
+    elif values.max() <= 0:
+        ax.set_ylim(top=0)
     ax.annotate(
         label(values.iloc[-1]),
         xy=(positions[-1], values.iloc[-1]),
@@ -173,7 +169,7 @@ def build_figure(frame: pd.DataFrame, title: str, y_label: str, unit: str) -> Fi
         return None
     values = data[value_column].astype(float)
     fmt, label = _formatter(unit, values), _formatter(unit, values, precise=True)
-    months = _months(data.iloc[:, 0])
+    months = as_dates(data.iloc[:, 0])
     with sns.axes_style("whitegrid"), matplotlib.rc_context(RC), warnings.catch_warnings():
         # seaborn 0.12 trips pandas 2 deprecations on every plot; they aren't ours to fix.
         warnings.filterwarnings("ignore", category=FutureWarning, module="seaborn")

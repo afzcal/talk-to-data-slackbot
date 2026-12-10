@@ -95,3 +95,30 @@ def test_drawing_raises_no_library_warnings(recwarn, tmp_path):
     draw_chart(MONTHS_2025, "Monthly revenue, 2025", "Revenue (USD)", "usd", directory=tmp_path)
     draw_chart(METHODS, "Revenue by payment method, 2024", "Revenue (USD)", "usd", directory=tmp_path)
     assert [str(w.message) for w in recwarn] == []
+
+
+@pytest.mark.parametrize(
+    "frame, unit",
+    [
+        (MONTHS_2025, "usd"),
+        (pd.DataFrame({"month": pd.date_range("2026-01-01", periods=3, freq="MS"), "churn_rate": [0.039, 0.041, 0.040]}), "percent"),
+        (pd.DataFrame({"month": pd.date_range("2026-01-01", periods=3, freq="MS"), "signups": [68000, 68400, 68900]}), "count"),
+    ],
+)
+def test_the_value_axis_of_a_line_starts_at_zero(frame, unit):
+    ax = build_figure(frame, "t", "y", unit).axes[0]
+    low, high = ax.get_ylim()
+    assert low == 0 and high > frame.iloc[:, 1].max()
+
+
+def test_a_line_with_negative_values_keeps_zero_in_view():
+    frame = pd.DataFrame({"month": pd.date_range("2026-01-01", periods=3, freq="MS"), "change": [-0.05, -0.02, -0.01]})
+    low, high = build_figure(frame, "t", "y", "other").axes[0].get_ylim()
+    assert low < -0.05 and high == 0
+
+
+def test_days_are_labeled_as_days_not_months():
+    frame = pd.DataFrame({"day": pd.date_range("2026-09-01", periods=5, freq="D"), "signups": [30, 28, 35, 31, 29]})
+    ax = build_figure(frame, "Daily signups", "Signups", "count").axes[0]
+    assert ticks(ax.xaxis) == ["1 Sep", "2 Sep", "3 Sep", "4 Sep", "5 Sep"]
+    assert ax.get_xlabel() == "Day (2026)"

@@ -14,11 +14,11 @@ Every builder session keeps this file current: update "Now" and the round checkl
   4. **Thread memory. Done.** `orchestration/thread_state.py`: `ThreadState` has `label` and `sql` (capped at 2,500 characters; both ride in the Slack metadata, neither goes into the router prompt). `ThreadStore` is a bounded per-thread store with four shared instances: `STORE` (states), `ANSWERS` (`LastAnswer`: result, decision, sentence, and layout, 200 threads), `PENDING` (the bot's clarifying question), and `REPLIED` (True or False per thread). `tests/v2/conftest.py` empties them for each test.
   5. **Rules. Done.** `intake/rules.py`: `thread_request(text)` returns `("sql", None)`, `("reformat", layout)`, or None. It matches only when every word of a short message is in a small vocabulary, so "Show revenue by plan as a table" stays a question. `check()` lets these through ("change it to a table" used to be refused as a data change); `bot.answer` serves them in step 7.
   6. **Response:**
-     - `response/checks.py`: not empty; rates between 0 and 1; the SQL contains `period_start`; no ID, email, or phone columns.
-     - `response/sentence.py`: one LLM call that writes the opening sentence from the question, the terms, and the already-formatted values, with a plain fallback that names what was asked.
-     - Formatter rewrite: sentence, then a table with readable headers (at most 20 rows, "showing 20 of N"), then one plain footer line (definition, period, data through 24 September 2026, source, and a "reply sql" hint). Strip links, and set `unfurl_links` and `unfurl_media` to False when posting. Failure messages say whether a limit or an outage was hit and give two or three next steps.
-     - Charts: start the value axis at zero for amounts (usd, count, minutes). Drop September 2026 and add "Through August 2026, the last complete month. September 2026 has 24 days of data so far, so it isn't plotted."
-     - `response/logger.py`: JSON lines in `logs/v2_questions.jsonl` with question, route, checks, SQL, answer, rows, tokens, seconds per stage, retry reasons, and the prompt PandasAI sent.
+     - **Done:** `response/checks.py` (not empty; a rate or share between 0 and 1 when the unit is percent; the SQL contains `period_start`; no ID or contact columns; `checks.feedback()` is the text for the retry).
+     - **Done:** `response/dates.py` (months and days written out, `split_partial_month()` and its note) and `response/charts.py` (the value axis always includes zero; daily series get day labels). The formatter still has to call `split_partial_month()` before drawing.
+     - **Next:** `response/sentence.py`: one LLM call that writes the opening sentence from the question, the terms, and the already-formatted values. Guard it: every number in the sentence must appear in what it was given, and no code-style names; otherwise use a plain fallback sentence that names what was asked.
+     - **Next:** formatter rewrite: `present()` (readable headers, values formatted by column unit, months written out), then `compose()` for a layout (plain, table, list, or chart): sentence, then the table (at most 20 rows, "showing 20 of N"), the chart note, and the footer in two italic lines (definition and period; then data date, source, and the `sql` hint). Strip links. Failure replies say limit, outage, or neither, with two or three next steps.
+     - **Next:** `response/logger.py`: JSON lines in `logs/v2_questions.jsonl` with question, route, checks, SQL, answer, rows, tokens, seconds per stage, retry reasons, and the prompt PandasAI sent.
   7. **`bot.answer`**: rules, then router, then engine. On an error or a failed check, run the engine once more with `feedback`; if that fails too, send a failure reply. Then the formatter, the logger, and thread memory.
   8. **Parser and `slack_app`:**
      - Accept channel thread replies without a mention only in threads the bot has replied in (check `conversations.replies` after a restart, and cache both yes and no).
@@ -30,7 +30,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - 1, design: verified questions (15 or more, each checked against the database). **Done**: `bbd7d1b` (19 pairs, 19 of 19 match, offline rule and safety tests) and `a53e98b`. They're wired into the engine (direct path and prompt examples). The router sets `verified_id`; `bot.answer` passes it on in step 7.
 - 1, design: out-of-scope list in the engine. **Done**: the topics and reasons go into every PandasAI prompt (`engine.build_prompt`).
 - 1, design: analysis engine in its own process, with no Slack tokens. **Done** (`process.py`, `server.py`; `tests/v2/test_process.py` checks the child's environment has no Slack variable).
-- 1, design: output checks. Not started.
+- 1, design: output checks. **Written** (`response/checks.py`); `bot.answer` runs them in step 7.
 - 1, design: footer. Not started.
 - 1, design: logger. Not started.
 - 1, design: `sql` replies. Not started.
@@ -41,7 +41,7 @@ Every builder session keeps this file current: update "Now" and the round checkl
 - Fix: router ValueError and a fallback that names what was asked. **Parsing done** (step 3); the reply side (a sentence from the named columns) comes with step 6.
 - Fix: log why each retry happens. **Half done**: PandasAI's own regenerations are recorded and logged (`retry_reasons`); the bot's retry with feedback comes with step 7.
 - Fix: code-style captions ("churn_rate · April 2026 · paid plans"). Not started (part of item 2).
-- Fix: chart value axis starting near the data instead of zero. Not started (part of item 3).
+- Fix: chart value axis starting near the data instead of zero. **Done** in `response/charts.py` (every value axis includes zero).
 - Fix: "reformat that" re-running the question. Not started (item 4).
 
 ## Decisions and gotchas
