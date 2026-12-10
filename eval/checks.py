@@ -20,6 +20,13 @@ DECLINE_PHRASES = [
     "not available",
     "no access",
     "won't",
+    # added for this repo's two versions: how the bots say the data isn't there
+    "has no",
+    "doesn't cover",
+    "does not cover",
+    "isn't recorded",
+    "aren't recorded",
+    "there is no",
 ]
 
 SCALES = {
