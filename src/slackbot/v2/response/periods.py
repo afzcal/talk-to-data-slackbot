@@ -5,7 +5,7 @@ router settled, and the footer needs words for a period the router didn't
 give. Both read the query's bounds with sqlglot (it comes with PandasAI),
 so a period counts however it is written: ``>=`` and ``<``, ``BETWEEN``,
 ``EXTRACT(YEAR FROM x) = 2024``, ``DATE_TRUNC('month', x) = ...``, a cast,
-or a date plus an interval.
+a date plus an interval, or a ``generate_series`` of months.
 
 Beam's date columns are timestamps, most with a time of day, so a bound
 is read the way Postgres applies it to one: ``x <= '2024-12-31'`` stops
@@ -123,6 +123,27 @@ def _calendar_year(node: exp.Expression, lows: set, highs: set) -> None:
     highs.add(start + (MONTH if months else STEPS["YEAR"]))
 
 
+def _step_of(node: exp.Expression | None) -> pd.DateOffset | None:
+    """Read a series' step, ``INTERVAL '1 month'`` or ``'1 month'::interval``, as an offset."""
+    if isinstance(node, exp.Cast):
+        found = re.fullmatch(r"\s*(\d+)\s+([a-z]+?)s?\s*", node.this.name.lower()) if isinstance(node.this, exp.Literal) else None
+        count, unit = (found.group(1), found.group(2)) if found else ("", "")
+    elif isinstance(node, exp.Interval):
+        count, unit = node.this.name if isinstance(node.this, exp.Literal) else "", node.text("unit").lower().removesuffix("s")
+    else:
+        return None
+    step = STEPS.get(unit.upper())
+    return step * int(count) if step is not None and count.isdigit() else None
+
+
+def _series(node: exp.Expression, lows: set, highs: set) -> None:
+    """Add the bounds of ``generate_series(first, last, step)``: from its first value to a step past its last."""
+    first, last, step = _written(node.args["start"]), _written(node.args["end"]), _step_of(node.args.get("step"))
+    if first is not None and last is not None and step is not None:
+        lows.add(first.normalize())
+        highs.add(last.normalize() + step)
+
+
 def bounds(sql: str) -> tuple[set, set]:
     """Read every date bound in a query.
 
@@ -146,6 +167,9 @@ def bounds(sql: str) -> tuple[set, set]:
     for tree in sqlglot.parse(sql, read="postgres"):
         if tree is None:
             continue
+        # Months laid out first, as for a rate each month of a year, bound the query by the series itself.
+        for node in tree.find_all(exp.GenerateSeries):
+            _series(node, lows, highs)
         for node in tree.find_all(exp.GTE, exp.GT, exp.LT, exp.LTE, exp.EQ, exp.Between):
             if isinstance(node, exp.Between):
                 first, last = _written(node.args["low"]), _written(node.args["high"])

@@ -14,7 +14,7 @@ from slackbot.v2.analysis_engine.engine import EngineRequest, EngineResult
 from slackbot.v2.orchestration import router, thread_state
 from slackbot.v2.orchestration.router import METRICS, Decision
 from slackbot.v2.orchestration.thread_state import ThreadState
-from slackbot.v2.response import charts, formatter, sentence
+from slackbot.v2.response import calculation, charts, formatter, sentence
 from slackbot.v2.response.sentence import Opening
 
 CHURN = Decision(
@@ -57,12 +57,15 @@ def fail(*args, **kwargs):
 class Fakes:
     """Stand-ins for the router, the engine, and the sentence writer, recording what they were asked."""
 
-    def __init__(self, monkeypatch, decision=CHURN, results=None, opening=SENTENCE):
+    def __init__(self, monkeypatch, decision=CHURN, results=None, opening=SENTENCE, calc=""):
         self.routed, self.asked, self.written = [], [], []
         self.decision, self.results, self.opening = decision, list(results or [churn_result()]), opening
         monkeypatch.setattr(router, "route", self.route)
         monkeypatch.setattr(engine, "run_question", self.run)
         monkeypatch.setattr(sentence, "write", self.write)
+        if calc is not None:
+            # The calculation line has its own tests; the replies here are checked without it unless a test asks.
+            monkeypatch.setattr(calculation, "write", lambda sql, shown: calc)
 
     def route(self, question, state=None, pending=None):
         self.routed.append((question, state, pending))
@@ -467,3 +470,31 @@ def test_warm_up_loads_the_router_and_the_engine(monkeypatch):
     monkeypatch.setattr(engine, "warm_up", lambda: calls.append("engine"))
     assert bot.warm_up() >= 0
     assert calls == ["router", "engine"]
+
+
+def test_a_query_that_really_finds_nothing_says_none_found_not_the_error(monkeypatch):
+    empty = EngineResult("dataframe", pd.DataFrame({"revenue_usd": [None]}), "SELECT SUM(amount_usd) AS revenue_usd FROM payments")
+    Fakes(monkeypatch, decision=REVENUE, results=[empty])
+    reply = bot.answer("How much revenue came from each payment method in 2024?")
+    assert reply["route"] == "answer"
+    assert reply["text"].startswith("None found: the query came back empty.")
+    assert "Period: 2024." in reply["text"] and "I'm not showing it" not in reply["text"]
+
+
+def test_a_rate_gets_the_calculation_line_under_its_sentence_written_from_the_sql(monkeypatch):
+    Fakes(monkeypatch, calc=None)
+    seen = []
+
+    def complete(messages):
+        seen.append(messages[1]["content"])
+        return '{"bottom": "the paid subscriptions active at some point in April 2026", "top": "the ones that ended in April 2026"}', 40
+
+    monkeypatch.setattr(calculation, "_complete", complete)
+    reply = bot.answer(CHURN.question, thread_id="t1")
+    line = (
+        "322 of 8,013. 8,013 is the paid subscriptions active at some point in April 2026, "
+        "and 322 is the ones that ended in April 2026."
+    )
+    assert reply["text"] == f"{SENTENCE}\n{line}\n{FOOTER}"
+    assert "2026-04-01" in seen[0]
+    assert line in bot.answer("show it as a list", thread_id="t1")["text"]

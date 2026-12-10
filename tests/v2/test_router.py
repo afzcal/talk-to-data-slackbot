@@ -380,3 +380,74 @@ def test_the_router_call_is_capped_in_length(monkeypatch):
     monkeypatch.setattr(litellm, "completion", fake_completion)
     route("How are we doing?")
     assert calls[0]["max_tokens"] == router.MAX_TOKENS
+
+
+def test_dates_that_pick_who_counts_are_filters_not_the_period():
+    prompt = " ".join(router.SYSTEM_PROMPT.split())
+    assert "Dates that pick who counts" in prompt
+    assert '"signed up in 2024"' in prompt
+    assert "The period is when the measure is taken" in prompt
+
+
+def test_a_signup_year_stays_a_filter_beside_the_measured_month():
+    reply = json.dumps(
+        {
+            "action": "answer",
+            "metric": "churn_rate",
+            "period": "July 2026",
+            "period_start": "2026-07-01",
+            "period_end": "2026-08-01",
+            "filters": ["paid plans", "signed up in 2024"],
+            "unit": "percent",
+        }
+    )
+    decision = route("What was July 2026 churn for users who signed up in 2024?", complete=lambda messages: reply)
+    assert (decision.period, decision.period_start, decision.period_end) == ("July 2026", "2026-07-01", "2026-08-01")
+    assert decision.filters == ("paid plans", "signed up in 2024")
+
+
+def test_the_prompt_names_the_only_four_actions_and_asks_every_answer_for_its_metric_and_period():
+    prompt = " ".join(router.SYSTEM_PROMPT.split())
+    assert 'Set "action" to exactly one of these four' in prompt
+    assert 'An "answer" always gives "metric" and "period"' in prompt
+
+
+def test_summaries_over_users_are_answered_and_only_rows_about_users_are_refused():
+    prompt = " ".join(router.SYSTEM_PROMPT.split())
+    assert "individual users' data" not in prompt
+    assert "Summaries over users are fine" in prompt
+    assert "counts, averages, medians, percentiles, and quartiles" in prompt
+    assert "rows about named or listed users" in prompt
+
+
+def _reply(**terms):
+    return lambda messages: json.dumps({"action": "answer"} | terms)
+
+
+@pytest.mark.parametrize(
+    ("question", "terms"),
+    [
+        ("How many trials started in 2024?", {"metric": "trials_started", "period": "2024", "period_start": "2024-01-01", "period_end": "2025-01-01"}),
+        (
+            "What was the trial conversion rate in the first half of 2026?",
+            {"metric": "trial_conversion_rate", "period": "January to June 2026", "period_start": "2026-01-01", "period_end": "2026-07-01"},
+        ),
+        ("How many trials were canceled in 2025?", {"metric": "canceled_trials", "table": "trials", "period": "2025", "period_start": "2025-01-01", "period_end": "2026-01-01"}),
+    ],
+)
+def test_a_period_before_its_tables_data_starts_gets_the_data_start_sentence(question, terms):
+    decision = route(question, complete=_reply(**terms))
+    assert (decision.action, decision.text) == ("refuse", "Trials data starts in August 2026.")
+
+
+def test_a_period_that_reaches_the_data_is_answered():
+    terms = {"metric": "trials_started", "period": "August 2026", "period_start": "2026-08-01", "period_end": "2026-09-01"}
+    assert route("How many trials started in August 2026?", complete=_reply(**terms)).action == "answer"
+    terms = {"metric": "signups", "period": "2021", "period_start": "2021-01-01", "period_end": "2022-01-01"}
+    assert route("How many users signed up in 2021?", complete=_reply(**terms)).text == "Users data starts in January 2022."
+    assert 'A period before a table\'s data starts is still "answer"' in " ".join(router.SYSTEM_PROMPT.split())
+
+
+def test_the_prompt_reads_a_per_user_total_for_a_period_without_asking():
+    prompt = " ".join(router.SYSTEM_PROMPT.split())
+    assert "A total per user for a period is what each user did in that period" in prompt

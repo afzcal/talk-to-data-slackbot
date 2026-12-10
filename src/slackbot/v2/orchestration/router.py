@@ -15,6 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
+import pandas as pd
+
 from slackbot.v2 import env, llm
 from slackbot.v2.analysis_engine.verified import match
 from slackbot.v2.intake.rules import LAYOUT_WORDS
@@ -53,62 +55,90 @@ class Metric:
         One plain sentence for the reply's definition line: no table or column names.
     hint : str
         Extra guidance for the router only.
+    table : str
+        The table it is counted from, for the data-start check.
     """
 
     label: str
     definition: str
     hint: str = ""
+    table: str = ""
 
 
 METRICS = {
-    "revenue": Metric("revenue", "Revenue is cash collected: the total of all payments charged in the period."),
+    "revenue": Metric(
+        "revenue",
+        "Revenue is cash collected: the total of all payments charged in the period.",
+        "Also what users spent (spend), in total or per user: their payments in the period.",
+        table="payments",
+    ),
     "signups": Metric(
         "signups",
         "Signups are the users who signed up in the period.",
         "Also for which market or device has the most users (a count, not a share).",
+        table="users",
     ),
     "churn_rate": Metric(
         "monthly churn rate for paid plans",
         "Churn rate is the paid subscriptions that ended in the month, divided by the paid subscriptions active at "
         "any point in that month.",
         "The default for any churn question.",
+        table="subscriptions",
     ),
     "churn_rate_month_start": Metric(
         "churn among the paid subscriptions active at the start of the month",
         "This churn rate counts only paid subscriptions already active when the month began: the ones that ended "
         "in the month, divided by all of them.",
         "Only when the question asks about subscriptions active at the start of the month.",
+        table="subscriptions",
     ),
     "active_paid_subscriptions": Metric(
         "active paid subscriptions",
         "Active paid subscriptions are monthly or annual subscriptions that began before the period ended and "
         "hadn't ended before it began.",
+        table="subscriptions",
     ),
     "new_paid_subscriptions": Metric(
-        "new paid subscriptions", "New paid subscriptions are monthly or annual subscriptions that began in the period."
+        "new paid subscriptions",
+        "New paid subscriptions are monthly or annual subscriptions that began in the period.",
+        table="subscriptions",
     ),
     "active_users": Metric(
         "active users",
         "Active users are users with at least one session in the period.",
         "Monthly active users (MAU) for a month.",
+        table="sessions",
     ),
     "trial_conversion_rate": Metric(
         "trial conversion rate",
         "Trial conversion rate is the share of finished 14-day trials that became a paid subscription; trials still "
         "open aren't counted.",
+        table="trials",
     ),
-    "trials_started": Metric("trials started", "Trials started are the 14-day trials that began in the period."),
+    "trials_started": Metric("trials started", "Trials started are the 14-day trials that began in the period.", table="trials"),
     "average_session_length": Metric(
-        "average session length", "Average session length is the mean length of the app sessions in the period."
+        "average session length",
+        "Average session length is the mean length of the app sessions in the period.",
+        table="sessions",
     ),
     "user_share": Metric(
         "share of users",
         "Share of users is the users in the group divided by all users who have signed up.",
         "Only when the question asks for a share or percentage of the user base.",
+        table="users",
     ),
     "months_of_data": Metric(
-        "months of data", "Months of data counts the calendar months with at least one signup.", "For how far the data goes."
+        "months of data", "Months of data counts the calendar months with at least one signup.", "For how far the data goes.",
+        table="users",
     ),
+}
+# The first day of each table's data (checked with read-only SQL on 2026-12-10): a period that ends by then has none.
+DATA_STARTS = {
+    "users": "2022-01-01",
+    "subscriptions": "2022-01-11",
+    "payments": "2022-01-12",
+    "sessions": "2022-01-12",
+    "trials": "2026-08-01",
 }
 ASK_TEXT = "Could you say a bit more about what you'd like to know, for example which metric and which period?"
 REFUSE_TEXT = "I can't help with that one, but I can answer questions about Beam's users, subscriptions, payments, sessions, and trials."
@@ -133,17 +163,21 @@ Metrics, with the definitions to use:
 - Anything else: name the metric in snake_case, give it a "label" of a few plain words (e.g. "share of sessions \
 spent listening"), and write "definition" as one plain sentence without table or column names.
 
-Choose one action:
+Set "action" to exactly one of these four:
 - "answer" when the tables can answer it. If the message isn't already a standalone question with its metric, \
 filters, and period (a follow-up, a relative or missing date, a vague metric), write "question" as one.
 - "ask" when the question is too vague to pick a metric (e.g. "How are we doing?", "Which market is doing best?"). \
 Write "reply": one short question that stands on its own and offers two or three concrete options, e.g. "To see \
 how Beam is doing, do you mean revenue, active paid subscriptions, or churn rate, and for August 2026 or the last \
-three months?"
-- "refuse" when it asks to change data, asks for individual users' data (IDs, emails, lists of users), or needs \
-data Beam doesn't have (refunds, ad spend or marketing, plan upgrades or downgrades, anything outside these tables, \
+three months?" A question that names a measure and a period is answered with its plainest reading, never asked \
+about: A total per user for a period is what each user did in that period (e.g. each user's sessions in 2025, \
+counting only users with any), over all plans unless the question names one.
+- "refuse" when it asks to change data, asks for rows about named or listed users (their IDs, names, emails, or a \
+list of users, such as the five who spent the most), or needs data Beam doesn't have (refunds, ad spend or marketing, plan upgrades or downgrades, anything outside these tables, \
 or dates after 2026-09-24 such as forecasts). Write "reply": one or two sentences saying why, then the nearest \
-question you can answer.
+question you can answer. Summaries over users are fine and get "answer": counts, averages, medians, percentiles, \
+and quartiles, including of each user's own total (e.g. "the quartiles of session minutes per user").
+A period before a table's data starts is still "answer", with its period: the bot says when that data starts.
 - "reformat" when thread_state is set and the message only asks to show the last answer differently (reformat it, \
 make it more readable, show it as a table, a list, or a chart), with no new data. Write "layout": "table", "list", \
 "chart", or "any" when they don't say which.
@@ -156,6 +190,9 @@ Write "period" in words with months spelled out ("April 2026", "2024", "January 
 write "September 2026 (through the 24th, when the data ends)". When the period has bounds, also give \
 "period_start" (its first day) and "period_end" (the day after its last day) as YYYY-MM-DD, e.g. 2026-04-01 and \
 2026-05-01 for April 2026.
+Dates that pick who counts ("users who signed up in 2024", "subscriptions that started in 2025") are filters, not \
+the period: write them in "filters" as they are, e.g. "signed up in 2024". The period is when the measure is taken \
+(the month churn or revenue is measured in), so never stretch it to reach a filter's date.
 
 Follow-ups: "thread_state" is what the bot's last answer in this thread settled. If the message is a follow-up \
 ("And in May?", "What about annual plans?", "By country?"), keep its metric, definition, filters, period, and \
@@ -167,9 +204,11 @@ Shape: "chart" if they ask to plot, chart, graph, or visualize; "table" for a br
 periods; otherwise "number".
 Unit of the main value: "count", "usd", "percent" (rates and shares), "minutes", or "other".
 
-JSON keys, leaving out any that don't apply: action, question (only when rewritten), metric, label and definition \
-(only for a metric not listed above), period, period_start, period_end, filters (short plain strings for what \
-the question restricts to, e.g. "paid plans" or "India"; never what it groups by), unit, shape, chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label \
+An "answer" always gives "metric" and "period", even when the question needs no rewrite. JSON keys, leaving out \
+any that don't apply: action, question (only when rewritten), metric, label and definition \
+(only for a metric not listed above), table (the one table the measure is counted from: users, \
+subscriptions, payments, sessions, or trials), period, period_start, period_end, filters (short plain strings for what \
+the question restricts to, e.g. "paid plans", "India", or "signed up in 2024"; never what it groups by), unit, shape, chart_title (charts only, e.g. "Monthly revenue, 2025"), y_label \
 (charts only, with the unit, e.g. "Revenue (USD)"), reply (ask and refuse only), layout (reformat only).""".format(
     metrics="\n".join(
         f"- {name} ({metric.label}): {metric.definition}{' ' + metric.hint if metric.hint else ''}"
@@ -342,6 +381,11 @@ def _decision(data: dict, question: str, tokens: int, state: ThreadState | None 
             return Decision("ask", question, text=_text(data, "reply"), tokens=tokens)
         return replace(_fallback(question, state), tokens=tokens)
     listed = METRICS.get(metric)
+    period_end = "" if checked else _date(data, "period_end")
+    table = listed.table if listed else _text(data, "table").lower()
+    if table in DATA_STARTS and period_end and period_end <= DATA_STARTS[table]:
+        start = pd.Timestamp(DATA_STARTS[table]).strftime("%B %Y")
+        return Decision("refuse", question, text=f"{table.capitalize()} data starts in {start}.", tokens=tokens)
     return Decision(
         "answer",
         standalone,
@@ -350,7 +394,7 @@ def _decision(data: dict, question: str, tokens: int, state: ThreadState | None 
         definition=listed.definition if listed else _text(data, "definition"),
         period=period,
         period_start="" if checked else _date(data, "period_start"),
-        period_end="" if checked else _date(data, "period_end"),
+        period_end=period_end,
         filters=_filters(data.get("filters")),
         unit=data.get("unit") if data.get("unit") in UNITS else "other",
         shape=_shape(question, data.get("shape")),

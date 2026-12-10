@@ -394,3 +394,9 @@ def test_a_result_that_fails_its_checks_says_why_in_plain_words():
     assert "a rate came out below 0% or above 100% and the query didn't cover the period you asked about" in reply["text"]
     assert "detail for the engine" not in reply["text"]
     assert formatter.CHECK_REASONS.keys() == {"not_empty", "rate_range", "period", "no_personal_columns"}
+
+
+def test_months_after_the_data_ends_are_left_out_of_a_series():
+    frame = pd.DataFrame({"month": pd.date_range("2026-07-01", periods=4, freq="MS"), "churn_rate": [0.04, 0.05, 0.03, 0.0]})
+    shown = present(EngineResult("dataframe", frame, None), Decision("answer", "q", unit="percent"))
+    assert [row[0] for row in shown.rows] == ["July 2026", "August 2026", "September 2026*"]

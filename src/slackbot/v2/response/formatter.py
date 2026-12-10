@@ -67,6 +67,7 @@ CHECK_REASONS = {
     "period": "the query didn't cover the period you asked about",
     "no_personal_columns": "it included ID or contact columns, which I don't share",
 }
+NONE_FOUND_TEXT = "None found: the query came back empty."
 SECRET_REASON = "it held one of my own keys or logins, which I never share"
 LIMIT_ERRORS = re.compile(r"statement timeout|QueryCanceled|EngineTimeout|RateLimit|rate limit|ContextWindow", re.IGNORECASE)
 OUTAGE_ERRORS = re.compile(
@@ -293,7 +294,7 @@ def present(result: EngineResult, decision: Decision, layout: str | None = None)
         return Shown(text=strip_links(value))
     if result.kind != "dataframe":
         value = pd.DataFrame({decision.metric or "value": [value]})
-    frame = value.reset_index(drop=True)
+    frame = dates.drop_after_data(value.reset_index(drop=True))
     if layout is None:
         layout = "chart" if decision.shape == "chart" else "plain" if len(frame) == 1 else "table"
     note = ""
@@ -418,7 +419,7 @@ def _draw(shown: Shown, decision: Decision) -> str | None:
         return None
 
 
-def compose(sentence: str, shown: Shown, decision: Decision, result: EngineResult) -> BotReply:
+def compose(sentence: str, shown: Shown, decision: Decision, result: EngineResult, calculation: str = "") -> BotReply:
     """Write the reply: the opening sentence, the table, list, or chart numbers, and the footer.
 
     Parameters
@@ -431,6 +432,8 @@ def compose(sentence: str, shown: Shown, decision: Decision, result: EngineResul
         The router's terms, for the footer and the chart's title.
     result : EngineResult
         For the SQL and the source.
+    calculation : str
+        For a rate, the line under the sentence that says what its two counts counted.
 
     Returns
     -------
@@ -443,7 +446,7 @@ def compose(sentence: str, shown: Shown, decision: Decision, result: EngineResul
         chart_path = _draw(shown, decision)
         layout = "chart" if chart_path else "table"
     body = _body(shown, "table" if layout == "chart" else layout)
-    parts = [strip_links(sentence), *body, shown.note, footer(decision, result)]
+    parts = [strip_links(sentence), strip_links(calculation), *body, shown.note, footer(decision, result)]
     shown.layout = layout
     return BotReply(text="\n".join(part for part in parts if part), route="answer", sql=result.sql, chart_path=chart_path)
 
@@ -480,6 +483,12 @@ def failure_reply(result: EngineResult, failed: list[Check]) -> BotReply:
         reasons = [CHECK_REASONS.get(check.name, "it didn't pass a check") for check in failed]
         text = CHECK_TEXT.format(reasons=" and ".join(reasons) or "it didn't pass my checks")
     return BotReply(text=text, route="error", sql=result.sql, chart_path=None)
+
+
+def none_found(decision: Decision, result: EngineResult) -> BotReply:
+    """Write the reply for a query that ran and really found nothing, twice: say so, with the footer."""
+    text = f"{NONE_FOUND_TEXT}\n{footer(decision, result)}"
+    return BotReply(text=text, route="answer", sql=result.sql, chart_path=None)
 
 
 def secret_reply() -> BotReply:

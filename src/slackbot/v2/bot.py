@@ -20,7 +20,7 @@ from slackbot.v2.intake.parser import clean_question
 from slackbot.v2.orchestration import router, thread_state
 from slackbot.v2.orchestration.router import Decision
 from slackbot.v2.orchestration.thread_state import LastAnswer
-from slackbot.v2.response import checks, formatter, leaks, sentence
+from slackbot.v2.response import calculation, checks, formatter, leaks, sentence
 from slackbot.v2.response import logger as question_log
 
 logger = logging.getLogger(__name__)
@@ -149,7 +149,7 @@ def _reformat(thread_id: str | None, layout: str) -> BotReply:
     shown = formatter.present(last.result, last.decision, layout=target)
     if target == "chart" and shown.layout != "chart":
         return _plain(formatter.NOTHING_TO_PLOT_TEXT, "ask")
-    reply = formatter.compose(last.sentence, shown, last.decision, last.result)
+    reply = formatter.compose(last.sentence, shown, last.decision, last.result, last.calculation)
     last.layout = shown.layout
     return reply
 
@@ -251,7 +251,10 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
     record["tokens"]["engine"] = engine_tokens
     with stages.stage("response"):
         failed = [check for check in outcome if not check.ok]
-        if result.kind == "error" or failed:
+        if result.kind != "error" and [check.name for check in failed] == ["not_empty"]:
+            # Empty twice is an answer, not a broken query.
+            reply = formatter.none_found(decision, result)
+        elif result.kind == "error" or failed:
             reply = formatter.failure_reply(result, failed)
         else:
             try:
@@ -264,7 +267,8 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
                 opening = sentence.write(decision.question, decision, shown)
                 record["tokens"]["sentence"] = opening.tokens
                 record["sentence_by"] = opening.written_by
-                reply = formatter.compose(opening.text, shown, decision, result)
+                worked_out = calculation.write(result.sql, shown)
+                reply = formatter.compose(opening.text, shown, decision, result, worked_out)
             except Exception as exc:  # noqa: BLE001 - an odd result must not crash whoever called answer()
                 logger.error("Couldn't lay out the result: %s", type(exc).__name__)
                 record["error"] = f"layout: {type(exc).__name__}"
@@ -272,5 +276,5 @@ def answer(question: str, thread_id: str | None = None, user_id: str | None = No
                 return stages.finish(formatter.failure_reply(unusable, []), "error", record)
             if thread_id:
                 thread_state.STORE.set(thread_id, decision.state(result.sql))
-                thread_state.ANSWERS.set(thread_id, LastAnswer(result, decision, opening.text, shown.layout))
+                thread_state.ANSWERS.set(thread_id, LastAnswer(result, decision, opening.text, shown.layout, worked_out))
     return stages.finish(reply, result.kind, record)

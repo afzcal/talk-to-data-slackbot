@@ -137,12 +137,15 @@ class LastAnswer:
         The opening sentence of the reply.
     layout : str
         How it was last shown: table, list, chart, or plain.
+    calculation : str
+        The line under a rate that says what its two counts counted, if any.
     """
 
     result: Any
     decision: Any
     sentence: str
     layout: str = "plain"
+    calculation: str = ""
 
 
 class ThreadStore:
