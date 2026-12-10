@@ -1,12 +1,15 @@
+import logging
 import os
 import subprocess
 import sys
 
+import pytest
+
 from slackbot.v1 import bot
 from slackbot.v1.analysis_engine import engine
 from slackbot.v1.analysis_engine.engine import EngineResult
-from slackbot.v1.analysis_engine.semantic_layer import TABLES
 from slackbot.v1.orchestration import router
+from slackbot.v1.orchestration.memory import ThreadMemory
 from slackbot.v1.orchestration.router import Decision
 from slackbot.v1.response.formatter import ERROR_TEXT
 
@@ -27,6 +30,40 @@ import slackbot.v1.slack_app
 print(attempts)
 """
 
+APRIL = Decision(
+    action="answer",
+    question="What was the monthly churn rate for paid plans in April 2026?",
+    tables=["subscriptions"],
+    output="number",
+    unit="percent",
+)
+
+
+def no_engine(*args, **kwargs):
+    raise AssertionError("engine called")
+
+
+@pytest.fixture(autouse=True)
+def fresh_memory(monkeypatch):
+    monkeypatch.setattr(bot, "_memory", ThreadMemory())
+
+
+@pytest.fixture
+def routes(monkeypatch):
+    """Replace the router's decision and record what it was given."""
+
+    def use(decision):
+        seen = []
+
+        def fake_route(question, previous=None):
+            seen.append((question, previous))
+            return decision
+
+        monkeypatch.setattr(router, "route", fake_route)
+        return seen
+
+    return use
+
 
 def test_import_needs_no_tokens_and_connects_to_nothing():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SLACK_", "V2_SLACK_", "DB_", "OPENAI_"))}
@@ -37,37 +74,117 @@ def test_import_needs_no_tokens_and_connects_to_nothing():
     assert out.stdout.strip() == "[]"
 
 
-def test_answer_runs_all_four_subsystems(monkeypatch):
+def test_answer_runs_all_four_subsystems_and_logs_each_stage(monkeypatch, routes, caplog):
     calls = []
 
-    def fake_run(question, tables, context=None):
-        calls.append((question, tables, context))
+    def fake_run(question, tables, context=None, output_type=None):
+        calls.append((question, tables, context, output_type))
         return EngineResult(kind="number", value=8123, sql="SELECT COUNT(*) FROM users")
 
+    routes(Decision("answer", "How many users signed up in 2024?", tables=["users"], output="number", unit="count"))
     monkeypatch.setattr(engine, "run", fake_run)
-    reply = bot.answer("<@UBOT> How many users signed up in 2024?", thread_id="C1:1.0", user_id="U1")
-    assert calls == [("How many users signed up in 2024?", list(TABLES), None)]
+    with caplog.at_level(logging.INFO, logger=bot.logger.name):
+        reply = bot.answer("<@UBOT> How many users signed up in 2024?", thread_id="C1:1.0", user_id="U1")
+    assert calls == [("How many users signed up in 2024?", ["users"], None, None)]
     assert reply == {"text": "8,123", "route": "answer", "sql": "SELECT COUNT(*) FROM users", "chart_path": None}
+    line = caplog.records[-1].getMessage()
+    for stage in ("intake", "router", "engine", "response", "total"):
+        assert f"{stage} " in line
 
 
-def test_answer_turns_an_engine_crash_into_an_error_reply(monkeypatch):
-    def broken_run(question, tables, context=None):
+def test_charts_and_tables_ask_the_engine_for_rows(monkeypatch, routes):
+    calls = []
+    monkeypatch.setattr(engine, "run", lambda q, t, c=None, o=None: calls.append(o) or EngineResult("string", "x", None))
+    routes(Decision("answer", "Monthly revenue for 2025", tables=["payments"], output="chart", unit="usd"))
+    bot.answer("Plot monthly revenue for 2025.")
+    routes(Decision("answer", "Revenue by method in 2024", tables=["payments"], output="table", unit="usd"))
+    bot.answer("How much revenue came from each payment method in 2024?")
+    assert calls == ["dataframe", "dataframe"]
+
+
+def test_guardrails_refuse_before_the_router_and_engine(monkeypatch, routes):
+    seen = routes(APRIL)
+    monkeypatch.setattr(engine, "run", no_engine)
+    reply = bot.answer("Give me the user IDs of everyone in the EU.", thread_id="C1:1.0")
+    assert reply["route"] == "refuse"
+    assert "counts" in reply["text"]
+    assert seen == []
+
+
+def test_change_requests_are_refused_without_any_model(monkeypatch, routes):
+    seen = routes(APRIL)
+    monkeypatch.setattr(engine, "run", no_engine)
+    reply = bot.answer("Change the monthly plan's price to 15 dollars.")
+    assert reply["route"] == "refuse"
+    assert "read-only" in reply["text"]
+    assert seen == []
+
+
+def test_greeting_needs_no_llm_or_engine(monkeypatch):
+    monkeypatch.setattr(router, "_call_llm", no_engine)
+    monkeypatch.setattr(engine, "run", no_engine)
+    reply = bot.answer("hello", thread_id="C1:1.0")
+    assert reply["route"] == "ask"
+    assert "Beam's data" in reply["text"]
+
+
+def test_ask_and_refuse_from_the_router_skip_the_engine(monkeypatch, routes):
+    monkeypatch.setattr(engine, "run", no_engine)
+    routes(Decision("ask", "How are we doing?", text="Which measure and period?"))
+    assert bot.answer("How are we doing?") == {"text": "Which measure and period?", "route": "ask", "sql": None, "chart_path": None}
+
+
+def test_follow_up_gets_the_previous_turn_from_thread_memory(monkeypatch, routes):
+    monkeypatch.setattr(engine, "run", lambda *a, **k: EngineResult("number", 0.0312, "SELECT churn"))
+    routes(APRIL)
+    first = bot.answer("What was the monthly churn rate for paid plans in April 2026?", thread_id="C1:1.0")
+    seen = routes(APRIL)
+    bot.answer("And in May?", thread_id="C1:1.0")
+    question, previous = seen[0]
+    assert question == "And in May?"
+    assert previous.question == APRIL.question
+    assert previous.sql == "SELECT churn"
+    assert previous.reply == first["text"]
+
+
+def test_other_threads_start_without_memory(monkeypatch, routes):
+    monkeypatch.setattr(engine, "run", lambda *a, **k: EngineResult("number", 0.0312, "SELECT churn"))
+    routes(APRIL)
+    bot.answer("What was the monthly churn rate for paid plans in April 2026?", thread_id="C1:1.0")
+    seen = routes(APRIL)
+    bot.answer("And in May?", thread_id="C1:2.0")
+    assert seen[0][1] is None
+
+
+def test_greetings_dont_replace_the_thread_memory(monkeypatch, routes):
+    monkeypatch.setattr(engine, "run", lambda *a, **k: EngineResult("number", 0.0312, "SELECT churn"))
+    routes(APRIL)
+    bot.answer("What was the monthly churn rate for paid plans in April 2026?", thread_id="C1:1.0")
+    routes(Decision("ask", "thanks", text="You're welcome.", remember=False))
+    bot.answer("thanks", thread_id="C1:1.0")
+    assert bot._memory.get("C1:1.0").question == APRIL.question
+
+
+def test_answer_turns_an_engine_crash_into_an_error_reply(monkeypatch, routes):
+    def broken_run(*args, **kwargs):
         raise KeyError("DB_HOST")
 
+    routes(Decision("answer", "What was our total revenue in March 2026?", tables=["payments"]))
     monkeypatch.setattr(engine, "run", broken_run)
     reply = bot.answer("What was our total revenue in March 2026?")
     assert reply == {"text": ERROR_TEXT, "route": "error", "sql": None, "chart_path": None}
 
 
-def test_answer_passes_through_ask_and_refuse_without_the_engine(monkeypatch):
-    monkeypatch.setattr(router, "route", lambda q, thread_id=None: Decision("refuse", q, text="I can't change data."))
-    monkeypatch.setattr(engine, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("engine called")))
-    reply = bot.answer("Change the monthly plan's price to 15 dollars.")
-    assert reply == {"text": "I can't change data.", "route": "refuse", "sql": None, "chart_path": None}
-
-
 def test_empty_question_asks_what_to_look_up(monkeypatch):
-    monkeypatch.setattr(engine, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("engine called")))
+    monkeypatch.setattr(engine, "run", no_engine)
     reply = bot.answer("<@UBOT>  ")
     assert reply["route"] == "ask"
     assert reply["text"]
+
+
+def test_warm_up_warms_the_engine_and_the_router(monkeypatch):
+    calls = []
+    monkeypatch.setattr(engine, "warm_up", lambda: calls.append("engine"))
+    monkeypatch.setattr(router, "warm_up", lambda: calls.append("router"))
+    bot.warm_up()
+    assert calls == ["engine", "router"]
