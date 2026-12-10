@@ -286,3 +286,15 @@ def test_a_rate_without_counts_in_its_rows_keeps_the_definition_line(writes_coun
     text = format_reply(EngineResult("number", 0.2002, "SELECT ...", rows=rows), decision(unit="percent")).reply["text"]
     assert writes_counts == [None]
     assert text.endswith("_The definition._")
+
+
+def test_months_after_the_data_ends_are_left_out_and_september_is_called_partial(writes):
+    calls = writes(sentence="Churn rose.", definition="Churn by month in 2026.")
+    months = pd.date_range("2026-01-01", "2026-12-01", freq="MS", tz="UTC")
+    rates = [0.02] * 9 + [0.0115, 0.004, 0.0]
+    df = pd.DataFrame({"month": months, "churn_rate": rates})
+    text = format_reply(EngineResult("dataframe", df, "SELECT ..."), decision(output="table", unit="percent")).reply["text"]
+    assert "September 2026" in text
+    assert "October 2026" not in text and "December 2026" not in text
+    assert "September 2026 has 24 days of data so far." in text
+    assert "October" not in calls[0]["table"]

@@ -26,6 +26,7 @@ from slackbot.v1.response.charts import (
     _pretty,
     axis_label,
     draw_chart,
+    drop_after_data,
     is_year_number,
     is_yearly,
     partial_year,
@@ -257,7 +258,7 @@ def format_reply(
         wording = wording or Wording(CHART_TEXT, "")
         body, chart_path = wording.sentence, result.chart_path
     else:
-        df = _ranked(result.value)
+        df = _ranked(drop_after_data(result.value))
         plotted, had_partial = split_partial_month(df)
         if shape == "chart":
             try:
