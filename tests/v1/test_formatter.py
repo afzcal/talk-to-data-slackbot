@@ -203,3 +203,45 @@ def test_a_breakdown_is_ranked_by_value_with_labels_left_aligned(writes):
     assert rows[0].startswith("Payment method")
     assert [r.split()[0] for r in rows[1:]] == ["card", "paypal", "apple_pay"]
     assert rows[1].startswith("card ")
+
+
+YEARLY = {
+    "date_trunc": pd.DataFrame({"year": pd.to_datetime(["2024-01-01", "2025-01-01", "2026-01-01"]),
+                                "revenue": [3_000_000.0, 3_500_000.0, 2_600_000.0]}),
+    "extract": pd.DataFrame({"year": [2024.0, 2025.0, 2026.0], "revenue": [3_000_000.0, 3_500_000.0, 2_600_000.0]}),
+}
+
+
+@pytest.mark.parametrize("shape", list(YEARLY))
+def test_yearly_rows_are_labeled_as_years_and_2026_is_called_partial(writes, shape):
+    calls = writes(sentence="Revenue was highest in 2025.")
+    text = format_reply(EngineResult("dataframe", YEARLY[shape], "SELECT 1"), decision(output="table", unit="usd")).reply["text"]
+    for year in ("2024", "2025", "2026"):
+        assert f"\n{year} " in text
+    assert "January" not in text and "$2,024" not in text and "2,024" not in text
+    assert "January" not in calls[0]["table"] and "2,024" not in calls[0]["table"]
+    assert text.endswith("2026 is partial: data runs through September 24.")
+
+
+def test_complete_years_have_no_partial_note(writes):
+    writes(sentence="Revenue grew.")
+    df = YEARLY["extract"][YEARLY["extract"]["year"] < 2026]
+    text = format_reply(EngineResult("dataframe", df, None), decision(output="table", unit="usd")).reply["text"]
+    assert "partial" not in text
+
+
+def test_a_chart_of_years_keeps_2026_and_says_it_is_partial(writes, monkeypatch):
+    drawn = []
+    monkeypatch.setattr(formatter, "draw_chart", lambda df, title, unit: drawn.append(df) or "/abs/c.png")
+    writes(sentence="Revenue was highest in 2025.")
+    text = format_reply(EngineResult("dataframe", YEARLY["date_trunc"], None), decision(output="chart", unit="usd")).reply["text"]
+    assert len(drawn[0]) == 3
+    assert text.endswith("2026 is partial: data runs through September 24.")
+
+
+def test_a_numeric_month_column_is_a_month_name_not_an_amount(writes):
+    writes(sentence="Revenue by month.")
+    df = pd.DataFrame({"month": [7.0, 8.0], "revenue": [47_000.0, 48_000.0]})
+    text = format_reply(EngineResult("dataframe", df, None), decision(output="table", unit="usd")).reply["text"]
+    assert "\nJuly " in text and "\nAugust " in text
+    assert "$7" not in text

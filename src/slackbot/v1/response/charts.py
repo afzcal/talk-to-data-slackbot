@@ -23,6 +23,7 @@ from slackbot.v1.analysis_engine.semantic_layer import REPO_ROOT
 
 CHART_DIR = REPO_ROOT / "exports" / "charts"
 DATA_END = pd.Timestamp("2026-09-24")
+PARTIAL_YEAR = f"{DATA_END.year} is partial: data runs through {DATA_END:%B} {DATA_END.day}."
 
 SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 INK, INK_2, GRID, BASELINE = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
@@ -49,6 +50,7 @@ UNIT_LABELS = {"usd": "USD", "percent": "%", "minutes": "minutes", "count": "cou
 UNIT_WORDS = {"usd", "dollars", "pct", "percent", "percentage", "minutes", "mins"}
 FIGSIZE, DPI = (5.0, 3.75), 240
 YEAR = re.compile(r"\b(20\d\d)\b")
+YEAR_COLUMN = re.compile(r"(^|_)years?($|_)", re.IGNORECASE)
 
 _draw_lock = threading.RLock()
 
@@ -93,6 +95,23 @@ def _value_axis(axis, unit: str, top: float) -> None:
     axis.set_major_formatter(FuncFormatter(tick))
 
 
+def is_year_number(values: pd.Series, name) -> bool:
+    """A numeric column of years, as ``EXTRACT(YEAR ...)`` returns: a period label, not an amount."""
+    if not YEAR_COLUMN.search(str(name)) or pd.api.types.is_bool_dtype(values):
+        return False
+    if not pd.api.types.is_numeric_dtype(values) or values.empty or values.isna().any():
+        return False
+    return bool((values % 1 == 0).all() and values.between(1900, 2100).all())
+
+
+def is_yearly(dates: pd.Series) -> bool:
+    """Dates that are all January 1 of different years, as ``DATE_TRUNC('year', ...)`` returns."""
+    dates = dates.dropna()
+    return bool(
+        dates.nunique() > 1 and (dates.dt.month == 1).all() and (dates.dt.day == 1).all() and (dates.dt.hour == 0).all()
+    )
+
+
 def _time_column(df: pd.DataFrame, title: str):
     """Find the time column and convert it to datetimes in place; None if there isn't one."""
     for column in df.columns:
@@ -103,6 +122,9 @@ def _time_column(df: pd.DataFrame, title: str):
             return column
         if values.dtype == object and values.astype(str).str.match(r"^\d{4}-\d{2}(-\d{2})?").all():
             df[column] = pd.to_datetime(values.astype(str).str[:10], format="mixed")
+            return column
+        if is_year_number(values, column):
+            df[column] = pd.to_datetime(values.astype(int).astype(str), format="%Y")
             return column
         if "month" in str(column).lower() and pd.api.types.is_integer_dtype(values) and values.between(1, 12).all():
             year = YEAR.search(title)
@@ -119,12 +141,19 @@ def split_partial_month(df: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
     """
     df = df.copy()
     time = _time_column(df, "")
-    if time is None or not (df[time].dt.day == 1).all():
+    if time is None or is_yearly(df[time]) or not (df[time].dt.day == 1).all():
         return df, False
     partial = df[time] >= DATA_END.replace(day=1)
     if partial.all():
         return df, True
     return df[~partial].reset_index(drop=True), bool(partial.any())
+
+
+def partial_year(df: pd.DataFrame) -> bool:
+    """Whether yearly rows include the partial year, 2026."""
+    df = df.copy()
+    time = _time_column(df, "")
+    return time is not None and is_yearly(df[time]) and df[time].max().year >= DATA_END.year
 
 
 def _prepare(df: pd.DataFrame, title: str):
@@ -173,8 +202,8 @@ def _palette(df: pd.DataFrame, hue):
 def _time_axis(ax, dates: pd.Series) -> str:
     """Month names on the x axis; returns the axis title."""
     first, last = dates.min(), dates.max()
-    if (dates.dt.day == 1).all() and (dates.dt.month == 1).all() and first.year != last.year:
-        ax.xaxis.set_major_locator(mdates.YearLocator())
+    if is_yearly(dates):
+        ax.set_xticks(sorted(dates.dropna().unique()))
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
         return "Year"
     if (dates.dt.day == 1).all():
@@ -191,9 +220,9 @@ def _time_axis(ax, dates: pd.Series) -> str:
 
 
 def _caveat(dates: pd.Series) -> str | None:
+    if is_yearly(dates):
+        return PARTIAL_YEAR if dates.max().year >= DATA_END.year else None
     if dates.max() >= DATA_END.replace(day=1):
-        if (dates.dt.month == 1).all() and (dates.dt.day == 1).all():
-            return "2026 is partial: the data ends on 2026-09-24."
         return "September 2026 is partial: the data ends on 2026-09-24."
     return None
 

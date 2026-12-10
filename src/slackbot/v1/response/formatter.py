@@ -7,6 +7,7 @@ percentages happen here, by the unit the router gave. The sentence, definition, 
 headers come from the writer; the output checks run first.
 """
 
+import calendar
 import numbers
 import re
 from dataclasses import dataclass
@@ -18,10 +19,14 @@ from slackbot.v1.analysis_engine.engine import EngineResult
 from slackbot.v1.orchestration.router import Decision
 from slackbot.v1.response.charts import (
     DATA_END,
+    PARTIAL_YEAR,
     ChartError,
     _pretty,
     axis_label,
     draw_chart,
+    is_year_number,
+    is_yearly,
+    partial_year,
     split_partial_month,
 )
 from slackbot.v1.response.checks import check, fallback_definition
@@ -30,6 +35,7 @@ from slackbot.v1.response.writer import Wording, write
 CHART_TEXT = "Here's the chart."
 MAX_ROWS = 20
 RATIO_NAME = re.compile(r"rate|share|ratio|pct|percent|conversion|churn", re.IGNORECASE)
+MONTH_COLUMN = re.compile(r"(^|_)month($|_)", re.IGNORECASE)
 TIMES_100 = re.compile(r"\*\s*100(\.0*)?\b|\b100(\.0*)?\s*\*")
 PARTIAL_DAYS = f"September 2026 has {DATA_END.day} days of data so far."
 PARTIAL_NOTE = f"Through August 2026, the last complete month. {PARTIAL_DAYS[:-1]}, so it isn't plotted."
@@ -86,10 +92,25 @@ def _date(value: pd.Timestamp, monthly: bool) -> str:
     return f"{value:%B %Y}" if monthly else f"{value:%B} {value.day}, {value.year}"
 
 
+def _month_number(values: pd.Series, name) -> bool:
+    """A numeric column of months 1 to 12, as ``EXTRACT(MONTH ...)`` returns."""
+    if not MONTH_COLUMN.search(str(name)) or pd.api.types.is_bool_dtype(values):
+        return False
+    if not pd.api.types.is_numeric_dtype(values) or values.empty or values.isna().any():
+        return False
+    return bool((values % 1 == 0).all() and values.between(1, 12).all())
+
+
 def _cells(values: pd.Series, name: str, unit: str) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(values):
+        if is_yearly(values):
+            return values.map(lambda v: "" if pd.isna(v) else str(v.year))
         monthly = bool((values.dropna().dt.day == 1).all() and (values.dropna().dt.hour == 0).all())
         return values.map(lambda v: _date(v, monthly))
+    if is_year_number(values, name):
+        return values.map(lambda v: str(int(v)))
+    if _month_number(values, name):
+        return values.map(lambda v: calendar.month_name[int(v)])
     if pd.api.types.is_bool_dtype(values) or not pd.api.types.is_numeric_dtype(values):
         return values.astype(str)
     if RATIO_NAME.search(str(name)) and values.abs().max() <= 1:
@@ -111,8 +132,11 @@ def _display(df: pd.DataFrame, unit: str) -> pd.DataFrame:
 def _headers(df: pd.DataFrame, wording: Wording, unit: str) -> list[str]:
     if wording.headers and len(wording.headers) == len(df.columns):
         return wording.headers
-    return [axis_label(c, unit) if unit == "minutes" and pd.api.types.is_numeric_dtype(df[c]) else _pretty(c)
-            for c in df.columns]
+    return [axis_label(c, unit) if unit == "minutes" and _is_amount(df[c], c) else _pretty(c) for c in df.columns]
+
+
+def _is_amount(values: pd.Series, name) -> bool:
+    return pd.api.types.is_numeric_dtype(values) and not is_year_number(values, name) and not _month_number(values, name)
 
 
 def _ranked(df: pd.DataFrame) -> pd.DataFrame:
@@ -217,6 +241,8 @@ def format_reply(
                 chart_path = None
         if had_partial:
             notes.append(PARTIAL_DAYS)
+        if partial_year(df):
+            notes.append(PARTIAL_YEAR)
         shown = _display(df, unit)
         wording = wording or write(
             decision.question, result.sql, table=shown.to_string(index=False), columns=[str(c) for c in df.columns]

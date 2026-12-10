@@ -115,3 +115,24 @@ def test_split_partial_month_drops_september_2026_from_monthly_rows():
 )
 def test_axis_labels_dont_repeat_the_unit(column, unit, label):
     assert charts.axis_label(column, unit) == label
+
+
+YEARS_TRUNC = pd.DataFrame({"year": pd.to_datetime(["2024-01-01", "2025-01-01", "2026-01-01"]),
+                            "revenue": [3_000_000.0, 3_500_000.0, 2_600_000.0]})
+YEARS_EXTRACT = pd.DataFrame({"year": [2024.0, 2025.0, 2026.0], "revenue": [3_000_000.0, 3_500_000.0, 2_600_000.0]})
+
+
+@pytest.mark.parametrize("df", [YEARS_TRUNC, YEARS_EXTRACT], ids=["date_trunc", "extract"])
+def test_yearly_rows_are_a_timeline_of_years_with_a_partial_2026_caveat(df):
+    fig = build_figure(df, "Revenue by year", "usd")
+    assert fig.axes[0].get_xlabel() == "Year"
+    assert labels(fig) == ["2024", "2025", "2026"]
+    assert [t.get_text() for t in fig.texts] == ["2026 is partial: data runs through September 24."]
+
+
+def test_yearly_rows_are_not_split_like_months():
+    kept, had_partial = charts.split_partial_month(YEARS_TRUNC)
+    assert (len(kept), had_partial) == (3, False)
+    assert charts.partial_year(YEARS_TRUNC) and charts.partial_year(YEARS_EXTRACT)
+    assert not charts.partial_year(YEARS_EXTRACT[YEARS_EXTRACT["year"] < 2026])
+    assert not charts.partial_year(MONTHS_2025)
