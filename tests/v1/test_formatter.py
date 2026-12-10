@@ -298,3 +298,16 @@ def test_months_after_the_data_ends_are_left_out_and_september_is_called_partial
     assert "October 2026" not in text and "December 2026" not in text
     assert "September 2026 has 24 days of data so far." in text
     assert "October" not in calls[0]["table"]
+
+
+@pytest.mark.parametrize(
+    "rows, value",
+    [
+        (pd.DataFrame({"numerator": [27], "denominator": [4561]}), 1 - 27 / 4561),
+        (pd.DataFrame({"year": [2025], "ended": [0], "active": [4561]}), 0.0),
+    ],
+)
+def test_counts_that_dont_give_the_answers_rate_are_left_out(writes_counts, rows, value):
+    text = format_reply(EngineResult("number", value, "SELECT ...", rows=rows), decision(unit="percent")).reply["text"]
+    assert writes_counts == [None]
+    assert text.endswith("_The definition._")
