@@ -20,6 +20,7 @@ from slackbot.v1.response.charts import (
     DATA_END,
     ChartError,
     _pretty,
+    axis_label,
     draw_chart,
     split_partial_month,
 )
@@ -110,12 +111,34 @@ def _display(df: pd.DataFrame, unit: str) -> pd.DataFrame:
 def _headers(df: pd.DataFrame, wording: Wording, unit: str) -> list[str]:
     if wording.headers and len(wording.headers) == len(df.columns):
         return wording.headers
-    minutes = " (minutes)" if unit == "minutes" else ""
-    return [_pretty(c) + (minutes if pd.api.types.is_numeric_dtype(df[c]) else "") for c in df.columns]
+    return [axis_label(c, unit) if unit == "minutes" and pd.api.types.is_numeric_dtype(df[c]) else _pretty(c)
+            for c in df.columns]
+
+
+def _ranked(df: pd.DataFrame) -> pd.DataFrame:
+    """A breakdown by category (one label column, one number column), largest first."""
+    if len(df.columns) != 2 or not pd.api.types.is_numeric_dtype(df.iloc[:, 1]):
+        return df
+    labels = df.iloc[:, 0]
+    if pd.api.types.is_numeric_dtype(labels) or pd.api.types.is_datetime64_any_dtype(labels):
+        return df
+    return df.sort_values(df.columns[1], ascending=False, kind="stable").reset_index(drop=True)
+
+
+def _grid(shown: pd.DataFrame, headers: list[str]) -> str:
+    """Columns padded to line up: text on the left, numbers on the right."""
+    columns = [[str(h), *shown.iloc[:, i].astype(str)] for i, h in enumerate(headers)]
+    widths = [max(len(cell) for cell in column) for column in columns]
+    left = [i == 0 or not shown.iloc[:, i].astype(str).str.match(r"^-?[$\d]").all() for i in range(len(headers))]
+    lines = []
+    for row in zip(*columns):
+        cells = [c.ljust(w) if lft else c.rjust(w) for c, w, lft in zip(row, widths, left)]
+        lines.append("  ".join(cells).rstrip())
+    return "\n".join(lines)
 
 
 def _table(shown: pd.DataFrame, headers: list[str], total_rows: int) -> str:
-    text = f"```\n{shown.set_axis(headers, axis=1).to_string(index=False)}\n```"
+    text = f"```\n{_grid(shown, headers)}\n```"
     if total_rows > MAX_ROWS:
         text += f"\n(first {MAX_ROWS} of {total_rows} rows)"
     return text
@@ -182,7 +205,7 @@ def format_reply(
         wording = wording or Wording(CHART_TEXT, "")
         body, chart_path = wording.sentence, result.chart_path
     else:
-        df = result.value
+        df = _ranked(result.value)
         plotted, had_partial = split_partial_month(df)
         if shape == "chart":
             try:

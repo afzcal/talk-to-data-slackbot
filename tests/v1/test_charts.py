@@ -104,3 +104,12 @@ def test_split_partial_month_drops_september_2026_from_monthly_rows():
     assert charts.split_partial_month(MONTHS_2025)[1] is False
     only_partial = pd.DataFrame({"month": pd.to_datetime(["2026-09-01"]), "revenue": [3.0]})
     assert len(charts.split_partial_month(only_partial)[0]) == 1
+
+
+@pytest.mark.parametrize(
+    "column, unit, label",
+    [("revenue_usd", "usd", "Revenue (USD)"), ("churn_rate_pct", "percent", "Churn rate (%)"),
+     ("avg_minutes", "minutes", "Avg (minutes)"), ("signups", "count", "Signups (count)")],
+)
+def test_axis_labels_dont_repeat_the_unit(column, unit, label):
+    assert charts.axis_label(column, unit) == label

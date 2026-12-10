@@ -46,6 +46,7 @@ STYLE = {
     "legend.fontsize": 9,
 }
 UNIT_LABELS = {"usd": "USD", "percent": "%", "minutes": "minutes", "count": "count"}
+UNIT_WORDS = {"usd", "dollars", "pct", "percent", "percentage", "minutes", "mins"}
 FIGSIZE, DPI = (5.0, 3.75), 240
 YEAR = re.compile(r"\b(20\d\d)\b")
 
@@ -62,9 +63,12 @@ def _pretty(name) -> str:
 
 
 def axis_label(column, unit: str) -> str:
-    """A column name as an axis title, with its unit: "Revenue (USD)"."""
+    """A column name as an axis title, with its unit once: "revenue_usd" becomes "Revenue (USD)"."""
     unit_label = UNIT_LABELS.get(unit)
-    return f"{_pretty(column)} ({unit_label})" if unit_label else _pretty(column)
+    if not unit_label:
+        return _pretty(column)
+    words = [w for w in str(column).split("_") if w.lower() not in UNIT_WORDS]
+    return f"{_pretty('_'.join(words) or column)} ({unit_label})"
 
 
 def _value_text(value: float, unit: str) -> str:

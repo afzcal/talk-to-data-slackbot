@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 WRITER_PROMPT = """You write replies for Beam's data Slackbot. Its readers are analysts, product managers, and marketers. Beam's data runs from 2022-01-01 to 2026-09-24: August 2026 is the latest complete month, and September 2026 has 24 days of data.
 
 You get a question, its answer (already rounded and formatted), and the SQL that produced it. Reply with a JSON object:
-- "sentence": one plain sentence that answers every part of the question. Name what was asked for in words: write months out ("May 2025"), and name the plan, market, or measure. For a single value, write {value} where the value goes, exactly once. For a table, give the main finding, copying numbers exactly as the table shows them. Never round, add, or invent numbers.
+- "sentence": one plain sentence that answers every part of the question. Name what was asked for in words: write months out ("May 2025"), and name the plan, market, or measure. For a single value, write {value} where the value goes, exactly once. For a table, give the main finding in about 25 words, naming at most the top two rows and copying their numbers exactly as the table shows them. Never round, add, or invent numbers.
 - "definition": one short line with the definition and the period, in plain words, read from the SQL: what was counted, summed, or divided, with which filters, over which dates (months written out). Say so when the period includes September 2026, which is partial. No table or column names, no code, no underscores.
 - "headers": for a table only, short readable column headers in the same order, with units where they help.
 
@@ -30,6 +30,7 @@ Examples:
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 ALWAYS_ALLOWED = {str(year) for year in range(2022, 2027)} | {"24"}
 SNAKE = re.compile(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])")
+BARE_NUMBER = re.compile(r"(?<![\d,.])\d{4,}(?![\d,.]\d|\d)")
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,16 @@ def _numbers(text: str) -> set[str]:
 
 def _plain(text: str) -> str:
     return SNAKE.sub(" ", str(text).replace("`", "")).strip()
+
+
+def _separators(text: str) -> str:
+    """10466 becomes 10,466; years such as 2024 stay as they are."""
+
+    def add(match: re.Match) -> str:
+        number = match.group()
+        return number if len(number) == 4 and 1900 <= int(number) <= 2100 else f"{int(number):,}"
+
+    return BARE_NUMBER.sub(add, text)
 
 
 def _fallback(value: str | None, text: str | None) -> str:
@@ -116,6 +127,7 @@ def write(
     missing_value = value is not None and value not in sentence
     if not sentence or "{value}" in sentence or invented or missing_value:
         sentence = _fallback(value, text)
+    sentence = _separators(sentence)
     if definition and not definition.endswith("."):
         definition += "."
     good_headers = isinstance(headers, list) and columns is not None and len(headers) == len(columns)

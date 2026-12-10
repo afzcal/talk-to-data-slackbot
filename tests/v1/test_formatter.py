@@ -193,3 +193,13 @@ def test_problems_from_the_output_checks_replace_the_answer(writes):
     user_rows = pd.DataFrame({"user_id": [1, 2]})
     assert format_reply(EngineResult("dataframe", user_rows, "SELECT user_id")).reply["route"] == "refuse"
     assert calls == []
+
+
+def test_a_breakdown_is_ranked_by_value_with_labels_left_aligned(writes):
+    writes(sentence="Card leads.", headers=["Payment method", "Revenue"])
+    df = pd.DataFrame({"method": ["apple_pay", "card", "paypal"], "revenue": [55690.0, 185530.0, 76960.0]})
+    text = format_reply(EngineResult("dataframe", df, None), decision(output="table", unit="usd")).reply["text"]
+    rows = text.split("```")[1].strip("\n").splitlines()
+    assert rows[0].startswith("Payment method")
+    assert [r.split()[0] for r in rows[1:]] == ["card", "paypal", "apple_pay"]
+    assert rows[1].startswith("card ")

@@ -86,3 +86,15 @@ def test_the_prompt_keeps_the_data_dates_and_asks_for_plain_words(llm):
     system = calls[0][0]["content"]
     assert "2026-09-24" in system and "24 days" in system
     assert "No table or column names" in system
+
+
+def test_bare_large_numbers_get_thousands_separators_but_years_dont(llm):
+    llm({"sentence": "Most users, 10466 of them, sign up on Web; 6014 joined in 2024.", "definition": "All signups."})
+    wording = write("Which device type do most users sign up on?", "SELECT ...", text="Web with 10466 signups and 6014")
+    assert wording.sentence == "Most users, 10,466 of them, sign up on Web; 6,014 joined in 2024."
+
+
+def test_the_prompt_keeps_table_sentences_short(llm):
+    calls = llm({"sentence": "x", "definition": "y"})
+    write("q", "SELECT 1", table="a b", columns=["a", "b"])
+    assert "at most the top two rows" in calls[0][0]["content"]
