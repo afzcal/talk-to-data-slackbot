@@ -122,3 +122,30 @@ def test_days_are_labeled_as_days_not_months():
     ax = build_figure(frame, "Daily signups", "Signups", "count").axes[0]
     assert ticks(ax.xaxis) == ["1 Sep", "2 Sep", "3 Sep", "4 Sep", "5 Sep"]
     assert ax.get_xlabel() == "Day (2026)"
+
+
+BY_PLAN_2025 = pd.DataFrame(
+    {
+        "Month": pd.date_range("2025-01-01", periods=12, freq="MS"),
+        "Annual": [9800, 12900, 17000, 15100, 15200, 15600, 16000, 17300, 44500, 11500, 13800, 15700],
+        "Monthly": [30880, 31220, 33920, 34390, 37500, 38130, 41020, 42620, 49480, 49640, 48990, 51820],
+    }
+)
+
+
+def test_two_series_get_a_line_each_and_a_legend():
+    ax = build_figure(BY_PLAN_2025, "Monthly revenue by plan, 2025", "Revenue (USD)", "usd").axes[0]
+    lines = [line for line in ax.lines if len(line.get_xdata()) == 12]
+    assert [list(line.get_ydata()) for line in lines] == [list(BY_PLAN_2025["Annual"]), list(BY_PLAN_2025["Monthly"])]
+    assert len({line.get_color() for line in lines}) == 2
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ["Annual", "Monthly"]
+    assert ticks(ax.xaxis)[0] == "Jan" and ax.get_xlabel() == "Month (2025)"
+    assert ax.get_ylim()[0] == 0 and ax.get_ylim()[1] > 51820
+
+
+def test_more_series_than_colors_or_several_series_over_categories_get_no_chart(tmp_path):
+    five = pd.DataFrame({"month": pd.date_range("2025-01-01", periods=3, freq="MS"), **{f"s{i}": [1, 2, 3] for i in range(5)}})
+    by_category = pd.DataFrame({"country": ["US", "EU", "India"], "Monthly": [5, 4, 3], "Annual": [2, 1, 1]})
+    assert draw_chart(five, "t", "y", "count", directory=tmp_path) is None
+    assert draw_chart(by_category, "t", "y", "count", directory=tmp_path) is None
+    assert list(tmp_path.iterdir()) == []

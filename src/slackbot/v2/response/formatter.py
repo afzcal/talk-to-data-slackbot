@@ -382,17 +382,35 @@ def footer(decision: Decision, result: EngineResult) -> str:
     return "\n".join(f"_{line}_" for line in lines if line)
 
 
+def _series_frame(shown: Shown) -> pd.DataFrame:
+    """Lay the result out for a chart: the x values, then one column per series.
+
+    A long frame (text columns besides the x column, such as month, plan,
+    revenue) is pivoted to one column per category, named as its cells are
+    shown. A wide frame keeps every column in the main value's unit, under
+    its header. The x values of a text column are written for reading.
+    """
+    frame, columns = shown.frame, shown.columns
+    x = frame.iloc[:, 0].reset_index(drop=True)
+    if columns[0].unit == "text":
+        x = x.map(pretty_text)
+    keys = [i for i in range(1, len(columns)) if columns[i].unit == "text"]
+    if keys:
+        names = [" ".join(row[i] for i in keys) for row in shown.rows]
+        long = pd.DataFrame({"x": x, "series": names, "value": frame.iloc[:, shown.main].to_numpy()})
+        wide = long.pivot(index="x", columns="series", values="value").reindex(columns=pd.unique(long["series"]))
+        return wide.rename_axis(index=columns[0].header, columns=None).reset_index()
+    picked = [i for i in range(1, len(columns)) if columns[i].unit == columns[shown.main].unit]
+    return pd.DataFrame({columns[0].header: x, **{columns[i].header: frame.iloc[:, i].to_numpy() for i in picked}})
+
+
 def _draw(shown: Shown, decision: Decision) -> str | None:
     from slackbot.v2.response import charts
 
-    x, value = shown.frame.columns[0], shown.frame.columns[shown.main]
-    data = pd.DataFrame({shown.columns[0].header: shown.frame[x], shown.columns[shown.main].header: shown.frame[value]})
-    if shown.columns[0].unit == "text":
-        data.iloc[:, 0] = data.iloc[:, 0].map(pretty_text)
     label = decision.label[:1].upper() + decision.label[1:]
     title = decision.chart_title or label or shown.columns[shown.main].header
     try:
-        return charts.draw_chart(data, title, decision.y_label, shown.columns[shown.main].unit)
+        return charts.draw_chart(_series_frame(shown), title, decision.y_label, shown.columns[shown.main].unit)
     except Exception as exc:  # noqa: BLE001 - a chart that won't draw falls back to a table
         logger.warning("Chart failed: %s", type(exc).__name__)
         return None

@@ -2,9 +2,10 @@
 
 A date column becomes a line with month (or day) names; categories become
 bars, sorted by value, horizontal when there are many. The value axis
-always includes zero. One series, one color, no legend; the title says
-what is plotted, the axes carry their units, and numbers get thousands
-separators.
+always includes zero. One series has one color and no legend; up to four
+series over dates get a line each, in a fixed color and marker order, with
+a legend. The title says what is plotted, the axes carry their units, and
+numbers get thousands separators.
 """
 
 from slackbot.v2 import env
@@ -27,6 +28,9 @@ from slackbot.v2.response.dates import as_dates, is_month_starts
 
 CHART_DIR = Path(__file__).resolve().parents[4] / "exports" / "charts"
 SERIES = "#257de0"
+# Fixed order, never cycled; checked for color-blind separation with the dataviz palette validator.
+PALETTE = (SERIES, "#e8710a", "#7f56d9", "#1a9e74")
+MARKERS = ("o", "s", "^", "D")
 TEXT = "#191919"
 MUTED = "#666666"
 GRID = "#e6e6e6"
@@ -50,9 +54,8 @@ def _pretty(name: str) -> str:
     return str(name).replace("_", " ").strip().capitalize()
 
 
-def _value_column(frame: pd.DataFrame) -> str | None:
-    numeric = [c for c in frame.columns[1:] if pd.api.types.is_numeric_dtype(frame[c])]
-    return numeric[0] if numeric else None
+def _value_columns(frame: pd.DataFrame) -> list:
+    return [c for c in frame.columns[1:] if pd.api.types.is_numeric_dtype(frame[c])]
 
 
 def _formatter(unit: str, values: pd.Series, precise: bool = False) -> Callable[[float], str]:
@@ -78,22 +81,25 @@ def _date_labels(dates: pd.Series, shown: list[int]) -> list[str]:
     return labels
 
 
-def _line(ax, months: pd.Series, values: pd.Series, fmt: Callable[[float], str], label: Callable[[float], str]) -> None:
-    positions = list(range(len(values)))
-    sns.lineplot(
-        x=positions,
-        y=values.to_numpy(),
-        ax=ax,
-        color=SERIES,
-        linewidth=2,
-        marker="o",
-        markersize=7,
-        markeredgecolor="white",
-        markeredgewidth=1.5,
-        solid_capstyle="round",
-        errorbar=None,
-        sort=False,
-    )
+def _line(ax, months: pd.Series, series: pd.DataFrame, fmt: Callable[[float], str], label: Callable[[float], str]) -> None:
+    """Draw one line per column of ``series``; one line is labeled at its end, several get a legend."""
+    positions = list(range(len(series)))
+    for i, name in enumerate(series.columns):
+        sns.lineplot(
+            x=positions,
+            y=series[name].to_numpy(),
+            ax=ax,
+            color=PALETTE[i],
+            label=str(name) if len(series.columns) > 1 else None,
+            linewidth=2,
+            marker=MARKERS[i],
+            markersize=7,
+            markeredgecolor="white",
+            markeredgewidth=1.5,
+            solid_capstyle="round",
+            errorbar=None,
+            sort=False,
+        )
     step = 1 if len(positions) <= 12 else 2 if len(positions) <= 24 else 3 if len(positions) <= 36 else 6
     shown = positions[::step]
     ax.set_xticks(shown)
@@ -101,19 +107,25 @@ def _line(ax, months: pd.Series, values: pd.Series, fmt: Callable[[float], str],
     step_name = "Month" if is_month_starts(months) else "Day"
     ax.set_xlabel(f"{step_name} ({months.iloc[0].year})" if months.dt.year.nunique() == 1 else step_name)
     # The value axis always includes zero, so a small change doesn't look like a large one.
+    values = series.stack()
     if values.min() >= 0:
         ax.set_ylim(bottom=0, top=values.max() * 1.12 or 1)
     elif values.max() <= 0:
         ax.set_ylim(top=0)
-    ax.annotate(
-        label(values.iloc[-1]),
-        xy=(positions[-1], values.iloc[-1]),
-        xytext=(0, 9),
-        textcoords="offset points",
-        ha="center",
-        fontsize=10,
-        color=TEXT,
-    )
+    if len(series.columns) > 1:
+        # Above the plot, under the title, so it never covers a line.
+        ax.legend(frameon=False, loc="lower left", bbox_to_anchor=(0, 1), ncol=len(series.columns), fontsize=10, borderaxespad=0.2)
+    else:
+        last = series.iloc[:, 0]
+        ax.annotate(
+            label(last.iloc[-1]),
+            xy=(positions[-1], last.iloc[-1]),
+            xytext=(0, 9),
+            textcoords="offset points",
+            ha="center",
+            fontsize=10,
+            color=TEXT,
+        )
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: fmt(v)))
     ax.grid(axis="x", visible=False)
     sns.despine(ax=ax, left=True)
@@ -143,12 +155,13 @@ def _bars(
 
 
 def build_figure(frame: pd.DataFrame, title: str, y_label: str, unit: str) -> Figure | None:
-    """Lay out the chart for one series.
+    """Lay out the chart.
 
     Parameters
     ----------
     frame : pandas.DataFrame
-        The x values in the first column, then the values to plot.
+        The x values in the first column, then one numeric column per
+        series, named as the legend should name it.
     title : str
         What the chart shows, e.g. "Monthly revenue, 2025".
     y_label : str
@@ -160,16 +173,22 @@ def build_figure(frame: pd.DataFrame, title: str, y_label: str, unit: str) -> Fi
     -------
     matplotlib.figure.Figure or None
         None when there is nothing worth plotting (fewer than two points
-        or no numeric column).
+        or no numeric column), when there are more series than colors,
+        and for several series over categories, which bars don't draw.
     """
-    if frame.shape[1] < 2 or (value_column := _value_column(frame)) is None:
+    value_columns = _value_columns(frame) if frame.shape[1] >= 2 else []
+    if not value_columns or len(value_columns) > len(PALETTE):
         return None
-    data = frame[[frame.columns[0], value_column]].dropna().reset_index(drop=True)
+    data = frame[[frame.columns[0], *value_columns]].dropna(subset=[frame.columns[0]])
+    data = data.dropna(how="all", subset=value_columns).reset_index(drop=True)
     if len(data) < 2:
         return None
-    values = data[value_column].astype(float)
+    series = data[value_columns].astype(float)
+    value_column, values = value_columns[0], series.stack()
     fmt, label = _formatter(unit, values), _formatter(unit, values, precise=True)
     months = as_dates(data.iloc[:, 0])
+    if months is None and len(value_columns) > 1:
+        return None
     with sns.axes_style("whitegrid"), matplotlib.rc_context(RC), warnings.catch_warnings():
         # seaborn 0.12 trips pandas 2 deprecations on every plot; they aren't ours to fix.
         warnings.filterwarnings("ignore", category=FutureWarning, module="seaborn")
@@ -177,15 +196,16 @@ def build_figure(frame: pd.DataFrame, title: str, y_label: str, unit: str) -> Fi
         fig = Figure(figsize=(8, 5), dpi=150, facecolor="white")
         ax = fig.subplots()
         if months is not None:
-            _line(ax, months, values, fmt, label)
+            _line(ax, months, series, fmt, label)
         else:
-            _bars(ax, data.iloc[:, 0], values, fmt, label, _pretty(frame.columns[0]))
-        if months is not None or len(values) <= MAX_VERTICAL_BARS:
+            _bars(ax, data.iloc[:, 0], series[value_column], fmt, label, _pretty(frame.columns[0]))
+        if months is not None or len(data) <= MAX_VERTICAL_BARS:
             ax.set_ylabel(y_label or _pretty(value_column))
         else:
             ax.set_xlabel(y_label or _pretty(value_column))
             ax.set_ylabel(_pretty(frame.columns[0]))
-        ax.set_title(title or _pretty(value_column), loc="left", fontweight="semibold", pad=12)
+        pad = 12 if ax.get_legend() is None else 30
+        ax.set_title(title or _pretty(value_column), loc="left", fontweight="semibold", pad=pad)
         fig.tight_layout()
     return fig
 

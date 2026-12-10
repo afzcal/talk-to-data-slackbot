@@ -249,6 +249,67 @@ def test_a_chart_with_nothing_to_plot_falls_back(monkeypatch):
     assert reply["chart_path"] is None and "```" in reply["text"] and shown.layout == "table"
 
 
+ANNUAL_2025 = [9800.0, 12900.0, 17000.0, 15100.0, 15200.0, 15600.0, 16000.0, 17300.0, 44500.0, 11500.0, 13800.0, 15700.0]
+MONTHLY_2025 = [30880.0, 31220.0, 33920.0, 34390.0, 37500.0, 38130.0, 41020.0, 42620.0, 49480.0, 49640.0, 48990.0, 51820.0]
+MONTHS_OF_2025 = pd.date_range("2025-01-01", periods=12, freq="MS")
+BY_PLAN = Decision(
+    "answer", "Plot monthly revenue by plan for 2025.", metric="revenue", label="revenue", period="2025", unit="usd",
+    shape="chart", chart_title="Monthly revenue by plan, 2025", y_label="Revenue (USD)",
+)  # fmt: skip
+
+
+def drawn_frames(monkeypatch):
+    seen = []
+    monkeypatch.setattr(charts, "draw_chart", lambda frame, *args: seen.append(frame) or "/abs/c.png")
+    return seen
+
+
+def test_a_long_frame_is_charted_as_one_series_per_category(monkeypatch):
+    # The reviewer's call: month, plan, revenue, with the plans one under the other.
+    long = pd.DataFrame(
+        {
+            "month": MONTHS_OF_2025.repeat(2),
+            "plan": ["annual", "monthly"] * 12,
+            "revenue_usd": [v for pair in zip(ANNUAL_2025, MONTHLY_2025, strict=True) for v in pair],
+        }
+    )
+    result = EngineResult("dataframe", long, "SELECT 7")
+    seen = drawn_frames(monkeypatch)
+    reply = compose("Monthly leads.", present(result, BY_PLAN), BY_PLAN, result)
+    assert reply["chart_path"] == "/abs/c.png"
+    frame = seen[0]
+    assert list(frame.columns) == ["Month", "Annual", "Monthly"] and len(frame) == 12
+    assert list(frame["Month"]) == list(MONTHS_OF_2025)
+    assert list(frame["Annual"]) == ANNUAL_2025 and list(frame["Monthly"]) == MONTHLY_2025
+
+
+def test_a_wide_frame_is_charted_with_every_series_in_the_main_unit(monkeypatch):
+    wide = pd.DataFrame(
+        {"month": MONTHS_OF_2025, "monthly_revenue_usd": MONTHLY_2025, "annual_revenue_usd": ANNUAL_2025, "payments": [700] * 12}
+    )
+    result = EngineResult("dataframe", wide, "SELECT 8")
+    seen = drawn_frames(monkeypatch)
+    compose("Monthly leads.", present(result, BY_PLAN), BY_PLAN, result)
+    frame = seen[0]
+    assert list(frame.columns) == ["Month", "Monthly revenue", "Annual revenue"]
+    assert list(frame["Monthly revenue"]) == MONTHLY_2025 and list(frame["Annual revenue"]) == ANNUAL_2025
+
+
+def test_a_long_frame_draws_one_line_per_series_for_real():
+    long = pd.DataFrame(
+        {
+            "month": MONTHS_OF_2025.repeat(2),
+            "plan": ["annual", "monthly"] * 12,
+            "revenue_usd": [v for pair in zip(ANNUAL_2025, MONTHLY_2025, strict=True) for v in pair],
+        }
+    )
+    shown = present(EngineResult("dataframe", long, "SELECT 7"), BY_PLAN)
+    frame = formatter._series_frame(shown)
+    ax = charts.build_figure(frame, "Monthly revenue by plan, 2025", "Revenue (USD)", "usd").axes[0]
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ["Annual", "Monthly"]
+    assert [list(line.get_ydata()) for line in ax.lines if len(line.get_xdata()) == 12] == [ANNUAL_2025, MONTHLY_2025]
+
+
 def test_a_chart_the_engine_drew_itself_is_passed_on():
     result = EngineResult("chart", "/abs/c.png", "SELECT 5")
     shown = present(result, Decision("answer", "q", chart_title="Revenue"))
