@@ -18,11 +18,12 @@ IDENTITY = {"user_id": "U_R2V2", "bot_id": "B_R2V2"}
 class FakeClient:
     """Records Slack Web API calls instead of making them."""
 
-    def __init__(self, upload_error=None, replies=None, replies_error=None):
+    def __init__(self, upload_error=None, replies=None, replies_error=None, metadata_error=None):
         self.calls = []
         self.upload_error = upload_error
         self.replies = replies or []
         self.replies_error = replies_error
+        self.metadata_error = metadata_error
         self._lock = threading.Lock()
 
     def _record(self, name, kwargs):
@@ -31,11 +32,19 @@ class FakeClient:
 
     def chat_postMessage(self, **kwargs):
         self._record("post", kwargs)
+        if self.metadata_error and "metadata" in kwargs:
+            raise self.metadata_error
         return {"ts": "working.ts"}
 
     def chat_update(self, **kwargs):
         self._record("update", kwargs)
+        if self.metadata_error and "metadata" in kwargs:
+            raise self.metadata_error
         return {"ts": kwargs["ts"]}
+
+    def chat_delete(self, **kwargs):
+        self._record("delete", kwargs)
+        return {"ok": True}
 
     def files_upload_v2(self, **kwargs):
         self._record("upload", kwargs)
@@ -58,6 +67,21 @@ MENTION = {
     "ts": "100.1",
 }
 FOLLOW_UP = {**MENTION, "text": "<@U0BOT> And in 2025?", "ts": "100.9", "thread_ts": "100.1"}
+THREAD_REPLY = {
+    "type": "message",
+    "channel_type": "channel",
+    "text": "And in 2025?",
+    "user": "U42",
+    "channel": "C1",
+    "ts": "100.9",
+    "thread_ts": "100.1",
+}
+QUIET = {"unfurl_links": False, "unfurl_media": False}
+BOT_ANSWER = {"user": "U_R2V2", "bot_id": "B_R2V2", "text": "6,014 users signed up in 2024.", "metadata": STATE.to_metadata(), "ts": "100.2"}
+
+
+def working(channel="C1", thread_ts="100.1"):
+    return ("post", {"channel": channel, "thread_ts": thread_ts, "text": slack_app.WORKING_TEXT, **QUIET})
 
 
 def reply(text="7,420", route="answer", chart_path=None):
@@ -88,16 +112,13 @@ def test_a_mention_gets_working_on_it_then_the_answer_in_its_thread(store):
 
     handle(MENTION, client, answer)
     assert asked == [("How many users signed up in 2024?", "C1:100.1", "U42")]
-    assert client.calls == [
-        ("post", {"channel": "C1", "thread_ts": "100.1", "text": slack_app.WORKING_TEXT}),
-        ("update", {"channel": "C1", "ts": "working.ts", "text": "7,420"}),
-    ]
+    assert client.calls == [working(), ("update", {"channel": "C1", "ts": "working.ts", "text": "7,420"})]
 
 
-def test_a_quick_answer_goes_out_as_one_message():
+def test_a_quick_answer_goes_out_as_one_message_with_link_previews_off():
     client = FakeClient()
     handle(MENTION, client, lambda q, t, u: reply("Hi!", route="ask"), working_delay=5)
-    assert client.calls == [("post", {"channel": "C1", "thread_ts": "100.1", "text": "Hi!"})]
+    assert client.calls == [("post", {"channel": "C1", "thread_ts": "100.1", "text": "Hi!", **QUIET})]
 
 
 def test_a_slow_answer_gets_working_on_it_first_then_the_answer_in_its_place():
@@ -108,10 +129,7 @@ def test_a_slow_answer_gets_working_on_it_first_then_the_answer_in_its_place():
         return reply()
 
     handle(MENTION, client, slow, working_delay=0.05)
-    assert client.calls == [
-        ("post", {"channel": "C1", "thread_ts": "100.1", "text": slack_app.WORKING_TEXT}),
-        ("update", {"channel": "C1", "ts": "working.ts", "text": "7,420"}),
-    ]
+    assert client.calls == [working(), ("update", {"channel": "C1", "ts": "working.ts", "text": "7,420"})]
 
 
 def test_a_direct_message_is_answered_in_its_thread():
@@ -205,22 +223,119 @@ def test_a_failed_rebuild_still_answers(store):
     assert client.calls[-1][1]["text"] == "answered"
 
 
-def test_a_chart_is_uploaded_into_the_thread():
+def test_a_chart_goes_out_as_one_message_with_its_text_and_the_working_message_is_removed():
     client = FakeClient()
-    handle(MENTION, client, lambda q, t, u: reply("Here's the chart.", chart_path="/tmp/c.png"))
-    assert client.calls[-1] == (
-        "upload",
-        {"channel": "C1", "thread_ts": "100.1", "file": "/tmp/c.png", "title": "Chart"},
-    )
+    handle(MENTION, client, lambda q, t, u: reply("Revenue rose in 2025.\n```numbers```", chart_path="/tmp/c.png"))
+    assert client.calls == [
+        working(),
+        (
+            "upload",
+            {"channel": "C1", "thread_ts": "100.1", "file": "/tmp/c.png", "title": "Chart", "initial_comment": "Revenue rose in 2025.\n```numbers```"},
+        ),
+        ("delete", {"channel": "C1", "ts": "working.ts"}),
+    ]
 
 
-def test_a_failed_chart_upload_says_so_in_the_thread():
+def test_a_quick_chart_is_a_single_upload():
+    client = FakeClient()
+    handle(MENTION, client, lambda q, t, u: reply("Revenue rose.", chart_path="/tmp/c.png"), working_delay=5)
+    assert [kind for kind, _ in client.calls] == ["upload"]
+
+
+def test_a_failed_chart_upload_still_sends_the_numbers_and_says_so():
     client = FakeClient(upload_error=SlackApiError("missing_scope", {"error": "missing_scope"}))
-    handle(MENTION, client, lambda q, t, u: reply("Here's the chart.", chart_path="/tmp/c.png"))
+    handle(MENTION, client, lambda q, t, u: reply("Revenue rose in 2025.", chart_path="/tmp/c.png"))
     assert client.calls[-1] == (
-        "post",
-        {"channel": "C1", "thread_ts": "100.1", "text": slack_app.CHART_FAILED_TEXT},
+        "update",
+        {"channel": "C1", "ts": "working.ts", "text": f"Revenue rose in 2025.\n{slack_app.CHART_FAILED_TEXT}"},
     )
+
+
+def test_an_answer_still_goes_out_when_slack_refuses_its_metadata(store, caplog):
+    client = FakeClient(metadata_error=SlackApiError("invalid_metadata", {"error": "invalid_metadata_format"}))
+
+    def answer(q, thread_id, u):
+        store.set(thread_id, STATE)
+        return reply()
+
+    handle(MENTION, client, answer, working_delay=5)
+    assert [kind for kind, _ in client.calls] == ["post", "post"]
+    assert "metadata" not in client.calls[-1][1] and client.calls[-1][1]["text"] == "7,420"
+    assert "without" in caplog.text
+
+
+def test_a_thread_reply_without_a_mention_is_answered_in_a_thread_the_bot_replied_in(store):
+    client = FakeClient()
+    handle(MENTION, client, lambda q, t, u: reply())
+    asked = []
+    handle(THREAD_REPLY, client, lambda q, t, u: asked.append((q, t)) or reply("6,621"))
+    assert asked == [("And in 2025?", "C1:100.1")]
+    assert client.calls[-1][1]["text"] == "6,621"
+    assert [kind for kind, _ in client.calls if kind == "replies"] == []
+
+
+def test_after_a_restart_slack_is_asked_once_whether_the_bot_replied_in_the_thread(store):
+    client = FakeClient(replies=[{"user": "U42", "text": "How many users signed up in 2024?", "ts": "100.1"}, BOT_ANSWER])
+    seen = []
+
+    def answer(q, thread_id, u):
+        seen.append(thread_state.STORE.get(thread_id))
+        return reply()
+
+    handle(THREAD_REPLY, client, answer, identity=IDENTITY)
+    handle(THREAD_REPLY, client, answer, identity=IDENTITY)
+    assert seen == [STATE, STATE]
+    assert [kind for kind, _ in client.calls if kind == "replies"] == ["replies"]
+
+
+def test_thread_replies_in_other_peoples_threads_are_ignored_and_remembered(store):
+    client = FakeClient(replies=[{"user": "U42", "text": "lunch?", "ts": "100.1"}, {"user": "U7", "text": "sure", "ts": "100.2"}])
+
+    def answer(*args):
+        raise AssertionError("answered someone else's conversation")
+
+    handle(THREAD_REPLY, client, answer, identity=IDENTITY)
+    handle(THREAD_REPLY, client, answer, identity=IDENTITY)
+    assert [kind for kind, _ in client.calls] == ["replies"]
+
+
+def test_a_thread_reply_is_ignored_when_the_thread_cannot_be_read(store):
+    client = FakeClient(replies_error=SlackApiError("missing_scope", {"error": "missing_scope"}))
+
+    def answer(*args):
+        raise AssertionError("answered without knowing the thread")
+
+    handle(THREAD_REPLY, client, answer, identity=IDENTITY)
+    handle(THREAD_REPLY, client, answer)
+    assert [kind for kind, _ in client.calls] == ["replies"]
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {**THREAD_REPLY, "text": "<@U0R2V2> And in 2025?"},
+        {**THREAD_REPLY, "text": "<@U777> what do you think?"},
+        {**THREAD_REPLY, "thread_ts": None},
+        {**THREAD_REPLY, "bot_id": "B_R2V2"},
+    ],
+)
+def test_message_events_that_are_not_for_the_bot_are_ignored_even_in_its_threads(store, event):
+    thread_state.REPLIED.set("C1:100.1", True)
+    client = FakeClient()
+
+    def answer(*args):
+        raise AssertionError("answered a message that wasn't for the bot")
+
+    handle(event, client, answer, identity=IDENTITY)
+    assert client.calls == []
+
+
+def test_ignored_thread_replies_do_not_count_toward_the_rate_limit(store):
+    limiter = RateLimiter(limit=1, window=60.0)
+    client = FakeClient(replies=[{"user": "U42", "text": "lunch?", "ts": "100.1"}])
+    handle(THREAD_REPLY, client, lambda q, t, u: reply(), identity=IDENTITY, limiter=limiter)
+    handle({**MENTION, "ts": "200.1"}, client, lambda q, t, u: reply("answered"), limiter=limiter)
+    assert client.calls[-1][1]["text"] == "answered"
 
 
 def test_an_unexpected_failure_still_replies():

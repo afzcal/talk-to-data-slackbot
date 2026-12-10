@@ -1,8 +1,12 @@
-"""R2V2's Slack app: Socket Mode, @mentions in channels and direct messages.
+"""R2V2's Slack app: Socket Mode, @mentions in channels, direct messages, and replies in its own threads.
 
 Start it with ``poetry run slackbot v2`` from the repo root. Nothing here
 connects to Slack until ``run()`` is called, and ``run()`` warms the bot up
 before it connects, so the first question is as quick as the rest.
+
+A channel thread reply that mentions nobody is answered only in a thread
+the bot has already replied in; everything else in a channel needs a
+mention. Link previews are off on everything the bot posts.
 """
 
 import logging
@@ -28,9 +32,12 @@ logger = logging.getLogger(__name__)
 WORKING_TEXT = "Working on it..."
 WORKING_DELAY = 1.0
 FAILED_TEXT = "Sorry, something went wrong on my side. Please try again in a minute."
-CHART_FAILED_TEXT = "I made a chart but couldn't upload it here."
+CHART_FAILED_TEXT = "I made a chart of this but couldn't upload it here."
 
 Answer = Callable[[str, str | None, str | None], BotReply]
+
+
+QUIET = {"unfurl_links": False, "unfurl_media": False}
 
 
 class _ThreadReply:
@@ -59,35 +66,73 @@ class _ThreadReply:
         with self._lock:
             if not self._sent:
                 self._ts = self._client.chat_postMessage(
-                    channel=self._channel, thread_ts=self._thread_ts, text=WORKING_TEXT
+                    channel=self._channel, thread_ts=self._thread_ts, text=WORKING_TEXT, **QUIET
                 )["ts"]
 
+    def _deliver(self, text: str, metadata: dict | None) -> None:
+        extra = {"metadata": metadata} if metadata else {}
+        if self._ts:
+            self._client.chat_update(channel=self._channel, ts=self._ts, text=text, **extra)
+        else:
+            self._client.chat_postMessage(channel=self._channel, thread_ts=self._thread_ts, text=text, **QUIET, **extra)
+
     def send(self, text: str, metadata: dict | None = None) -> None:
-        """Post the answer, in place of the working message if there is one."""
+        """Post the answer, in place of the working message if there is one.
+
+        If Slack refuses the metadata, the answer still goes out, without it.
+        """
         if self._timer is not None:
             self._timer.cancel()
-        extra = {"metadata": metadata} if metadata else {}
+        with self._lock:
+            self._sent = True
+            try:
+                self._deliver(text, metadata)
+            except Exception as exc:
+                if not metadata:
+                    raise
+                logger.warning("Slack refused the answer with its thread state (%s); sending it without", type(exc).__name__)
+                self._deliver(text, None)
+
+    def discard(self) -> None:
+        """Drop the working message, when the answer went out another way (a chart upload)."""
+        if self._timer is not None:
+            self._timer.cancel()
         with self._lock:
             self._sent = True
             if self._ts:
-                self._client.chat_update(channel=self._channel, ts=self._ts, text=text, **extra)
-            else:
-                self._client.chat_postMessage(channel=self._channel, thread_ts=self._thread_ts, text=text, **extra)
+                try:
+                    self._client.chat_delete(channel=self._channel, ts=self._ts)
+                except Exception as exc:  # noqa: BLE001 - a leftover "Working on it..." is only untidy
+                    logger.warning("Couldn't remove the working message: %s", type(exc).__name__)
 
 
-def _rebuild_state(client, msg: SlackMessage, identity: dict, store: ThreadStateStore) -> None:
-    """After a restart, read the thread's state back from the bot's own replies."""
+def _read_thread(client, msg: SlackMessage, identity: dict | None, store: ThreadStateStore) -> bool:
+    """After a restart, ask Slack whether the bot has replied in the thread, and read its state back.
+
+    The answer, yes or no, is remembered, so each thread is read once.
+    """
+    if not identity:
+        return False
     try:
         replies = client.conversations_replies(
             channel=msg.channel, ts=msg.thread_ts, include_all_metadata=True, limit=200
         )
-    except Exception as exc:  # noqa: BLE001 - without history access the bot answers without state
+    except Exception as exc:  # noqa: BLE001 - without history access the bot answers mentions without state
         logger.warning("Couldn't read the thread to rebuild its state: %s", type(exc).__name__)
-        return
-    state = latest_from_replies(replies.get("messages", []), identity.get("user_id"), identity.get("bot_id"))
-    if state is not None:
+        thread_state.REPLIED.set(msg.thread_id, False)
+        return False
+    messages = replies.get("messages", [])
+    user_id, bot_id = identity.get("user_id"), identity.get("bot_id")
+    replied = any(
+        message.get("bot_id") and ((bot_id and message.get("bot_id") == bot_id) or (user_id and message.get("user") == user_id))
+        for message in messages
+    )
+    thread_state.REPLIED.set(msg.thread_id, replied)
+    state = latest_from_replies(messages, user_id, bot_id)
+    if state is not None and store.get(msg.thread_id) is None:
         store.set(msg.thread_id, state)
         logger.info("Rebuilt thread state from the bot's replies: %s, %s", state.metric, state.period)
+    return replied
 
 
 def handle_event(
@@ -105,7 +150,9 @@ def handle_event(
     Parameters
     ----------
     event : dict
-        An ``app_mention`` or ``message`` event.
+        An ``app_mention`` or ``message`` event. A channel thread reply
+        without a mention is answered only if the bot has replied in that
+        thread; Slack is asked once per thread when the bot doesn't remember.
     client : slack_sdk.WebClient
         Posts and updates messages (a fake in tests).
     answer : callable
@@ -124,14 +171,18 @@ def handle_event(
         return
     limiter = limiter or rate_limit.LIMITER
     store = store or thread_state.STORE
+    known = thread_state.REPLIED.get(msg.thread_id)
+    if msg.unmentioned:
+        if not (known if known is not None else _read_thread(client, msg, identity, store)):
+            return
+    elif event.get("thread_ts") and known is None and store.get(msg.thread_id) is None:
+        _read_thread(client, msg, identity, store)
     wait = limiter.check(msg.user_id)
     if wait:
         logger.info("Rate limit: held back a question for %.0fs", wait)
         text = rate_limit.LIMIT_TEXT.format(limit=limiter.limit, seconds=math.ceil(wait))
-        client.chat_postMessage(channel=msg.channel, thread_ts=msg.thread_ts, text=text)
+        client.chat_postMessage(channel=msg.channel, thread_ts=msg.thread_ts, text=text, **QUIET)
         return
-    if event.get("thread_ts") and identity and store.get(msg.thread_id) is None:
-        _rebuild_state(client, msg, identity, store)
 
     slot = _ThreadReply(client, msg.channel, msg.thread_ts, working_delay)
     reply = None
@@ -142,15 +193,20 @@ def handle_event(
         logger.error("answer() failed: %s", type(exc).__name__)
         text = FAILED_TEXT
     state = store.get(msg.thread_id) if reply and reply["route"] == "answer" else None
-    slot.send(text, metadata=state.to_metadata() if state else None)
+    metadata = state.to_metadata() if state else None
     if reply and reply["chart_path"]:
+        # One message: the image with the text, numbers included, as its comment. An upload can't carry metadata.
         try:
             client.files_upload_v2(
-                channel=msg.channel, thread_ts=msg.thread_ts, file=reply["chart_path"], title="Chart"
+                channel=msg.channel, thread_ts=msg.thread_ts, file=reply["chart_path"], title="Chart", initial_comment=text
             )
-        except Exception as exc:  # noqa: BLE001 - a missing scope or file shouldn't go silent
+            slot.discard()
+        except Exception as exc:  # noqa: BLE001 - a missing scope or file shouldn't lose the numbers
             logger.error("Chart upload failed: %s", type(exc).__name__)
-            client.chat_postMessage(channel=msg.channel, thread_ts=msg.thread_ts, text=CHART_FAILED_TEXT)
+            slot.send(f"{text}\n{CHART_FAILED_TEXT}", metadata=metadata)
+    else:
+        slot.send(text, metadata=metadata)
+    thread_state.REPLIED.set(msg.thread_id, True)
 
 
 def on_hello(message: dict) -> None:

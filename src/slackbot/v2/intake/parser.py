@@ -22,6 +22,9 @@ class SlackMessage:
         ``channel:thread_ts``, unique across channels; the key for thread state.
     user_id : str or None
         Who asked.
+    unmentioned : bool
+        True for a channel thread reply that mentions nobody. The bot
+        answers it only in a thread it has already replied in.
     """
 
     text: str
@@ -29,6 +32,7 @@ class SlackMessage:
     thread_ts: str
     thread_id: str
     user_id: str | None
+    unmentioned: bool = False
 
 
 def clean_question(text: str) -> str:
@@ -59,19 +63,24 @@ def parse_event(event: dict) -> SlackMessage | None:
     -------
     SlackMessage or None
         None for events the bot must ignore: anything from a bot, edits and
-        other subtypes, and channel messages that don't mention the bot
-        (those arrive separately as ``app_mention``).
+        other subtypes, top-level channel messages without a mention, and
+        channel ``message`` events that mention someone. A mention of the
+        bot arrives separately as ``app_mention``, so answering the
+        ``message`` event too would answer twice; a mention of anyone else
+        is addressed to them.
     """
     if event.get("bot_id") or event.get("subtype"):
         return None
-    if event.get("type") == "message" and event.get("channel_type") != "im":
-        return None
     channel = event["channel"]
     thread_ts = event.get("thread_ts") or event["ts"]
+    unmentioned = event.get("type") == "message" and event.get("channel_type") != "im"
+    if unmentioned and (thread_ts == event["ts"] or MENTION.search(event.get("text", ""))):
+        return None
     return SlackMessage(
         text=clean_question(event.get("text", "")),
         channel=channel,
         thread_ts=thread_ts,
         thread_id=f"{channel}:{thread_ts}",
         user_id=event.get("user"),
+        unmentioned=unmentioned,
     )
