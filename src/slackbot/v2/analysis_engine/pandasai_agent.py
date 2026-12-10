@@ -165,11 +165,47 @@ def configure(llm: LLM) -> None:
     pai.config.set({"llm": llm, "max_retries": MAX_RETRIES})
 
 
+class _OfflineLLM(LLM):
+    """Returns fixed code, so warm-up can run PandasAI once without the network."""
+
+    def __init__(self, code: str):
+        super().__init__()
+        self._code = code
+
+    @property
+    def type(self) -> str:
+        return "offline"
+
+    def call(self, instruction, context=None) -> str:
+        instruction.to_string()
+        return self._code
+
+
+def _prime(llm: LLM) -> None:
+    """Run one offline chat on a tiny local table, then point PandasAI at ``llm``.
+
+    PandasAI's first chat spends about 0.3 seconds on one-time setup
+    (compiling its prompt templates, first imports); this moves it out of
+    the first question.
+    """
+    frame = pai.DataFrame(pd.DataFrame({"n": [1, 2, 3]}))
+    table = frame.schema.name
+    code = (
+        f'```python\ndf = execute_sql_query("SELECT SUM(n) AS total FROM {table}")\n'
+        'result = {"type": "number", "value": int(df.iloc[0, 0])}\n```'
+    )
+    configure(_OfflineLLM(code))
+    try:
+        SqlRecordingAgent([frame]).chat("Warm-up: what is the total of n?")
+    finally:
+        configure(llm)
+
+
 @functools.cache
 def _ready() -> tuple:
     env.load()
     pandasai_postgres.apply()
-    configure(LiteLLM(model=env.llm_model()))
+    _prime(LiteLLM(model=env.llm_model()))
     database = Database(db_connection(os.environ))
     datasets = tuple(load_datasets(os.environ, database.run))
     rows = {}

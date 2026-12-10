@@ -139,14 +139,17 @@ def test_warm_up_patches_pandasai_caps_retries_and_prefetches(monkeypatch, fresh
         def __init__(self, connection):
             self.run = runner
 
-    patched = []
+    patched, primed = [], []
     monkeypatch.setattr(pandasai_agent, "Database", FakeDatabase)
     monkeypatch.setattr(pandasai_postgres, "apply", lambda: patched.append(True))
+    real_prime = pandasai_agent._prime
+    monkeypatch.setattr(pandasai_agent, "_prime", lambda llm: primed.append(llm) or real_prime(llm))
 
     pandasai_agent.warm_up()
     pandasai_agent.warm_up()
 
     assert patched == [True]
+    assert len(primed) == 1
     assert pai.config.get().max_retries == 1
     assert pai.config.get().llm.model == "gpt-test"
     assert len(runner.queries) == 2 * len(TABLES)
@@ -298,3 +301,11 @@ def test_run_question_turns_any_exception_into_an_error_result(monkeypatch):
     result = engine.run_question(CHURN)
     assert result.kind == "error"
     assert "RuntimeError" in result.error
+
+
+def test_priming_runs_pandasai_once_offline_then_sets_the_real_llm(fresh_engine):
+    real = ScriptedLLM(["unused"])
+    pandasai_agent._prime(real)
+    assert pai.config.get().llm is real
+    assert pai.config.get().max_retries == 1
+    assert real.prompts == []

@@ -1,13 +1,17 @@
 """Ask v2 some of the practice questions for real, without Slack.
 
-Each question calls OpenAI and the database, so it costs money and takes
-seconds. Run from the repo root (charts land in ``exports/charts/``):
+Each question that reaches the router or the engine calls OpenAI and the
+database, so it costs money and takes seconds. Run from the repo root
+(charts land in ``exports/charts/``):
 
-    poetry run python -m slackbot.v2.practice 1 2 9
+    poetry run python -m slackbot.v2.practice hello 13 12 10 8 11 1 2 9
 
-Questions 8 and 11 share a thread, so 11 is asked as 8's follow-up.
+Numbers pick practice questions; anything else is asked as typed. The bot
+warms up first, as the Slack app does, and each answer logs its seconds per
+stage. Questions 8 and 11 share a thread, so 11 is asked as 8's follow-up.
 """
 
+import logging
 import sys
 import time
 
@@ -31,14 +35,24 @@ QUESTIONS = {
 SAME_THREAD = {8: "practice:q8", 11: "practice:q8"}
 
 
-def main(numbers: list[int]) -> None:
-    """Ask each numbered question and print the reply, SQL, and time taken."""
-    for number in numbers:
-        question = QUESTIONS[number]
+def main(args: list[str]) -> None:
+    """Warm up, then ask each question and print the reply, SQL, and time taken."""
+    package_logger = logging.getLogger("slackbot")
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("    [log] %(message)s"))
+    package_logger.addHandler(handler)
+    package_logger.setLevel(logging.INFO)
+    package_logger.propagate = False
+
+    print(f"Warm-up: {bot.warm_up():.1f} s")
+    for arg in args:
+        number = int(arg) if arg.isdigit() else None
+        question = QUESTIONS[number] if number else arg
+        thread_id = SAME_THREAD.get(number, f"practice:{arg}")
         started = time.monotonic()
-        reply = bot.answer(question, thread_id=SAME_THREAD.get(number, f"practice:q{number}"), user_id="practice")
+        reply = bot.answer(question, thread_id=thread_id, user_id="practice")
         seconds = time.monotonic() - started
-        print(f"\n=== {number}. {question}  ({seconds:.1f} s, route {reply['route']})")
+        print(f"\n=== {arg}. {question}  ({seconds:.2f} s, route {reply['route']})")
         print(reply["text"])
         if reply["chart_path"]:
             print(f"[chart] {reply['chart_path']}")
@@ -46,4 +60,4 @@ def main(numbers: list[int]) -> None:
 
 
 if __name__ == "__main__":
-    main([int(n) for n in sys.argv[1:]])
+    main(sys.argv[1:])
